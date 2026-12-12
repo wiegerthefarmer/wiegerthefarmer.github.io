@@ -1,0 +1,208 @@
+html, body {
+  margin: 0;
+  height: 100%;
+  background: #000;
+  color: #bbb;
+  font-family: monospace;
+}
+
+main {
+  position: relative;
+  z-index: 1;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+
+#crew {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+body.boss #crew { visibility: hidden; }
+
+/* Present the emulated picture in a 4:3 viewport, including the boot screens. */
+#game {
+  position: relative;
+  width: min(100vw, calc(100dvh * 4 / 3));
+  height: auto;
+  aspect-ratio: 4 / 3;
+  image-rendering: auto;
+  touch-action: none;
+}
+
+/* Keep a narrow margin for the title in play. */
+body.playing #game {
+  width: min(100vw, calc((100dvh - 36px) * 4 / 3));
+  box-shadow: 0 0 0 2px #253c4d, 0 0 0 5px #111d2a, 0 0 24px #030810;
+}
+
+/* On a desktop in play, the game sits on the left and the crew's rooms stack in a
+   column on the right (drawn on #crew), for a landscape layout. */
+body.playing:not(.touch) main { box-sizing: border-box; padding-right: var(--bays, 250px); }
+body.playing:not(.touch) #game { width: min(calc(100vw - var(--bays, 250px) - 16px), calc((100dvh - 36px) * 4 / 3)); }
+
+/* Touch controls appear after the first touch, so mouse and keyboard players never see them. */
+.controls { display: none; }
+
+body.touch main { gap: 8px; min-height: 100dvh; }
+/* (the same size in play and in the menus, so the controls never move) */
+body.touch #game { width: min(100vw, calc((100dvh - 236px) * 4 / 3)); }
+body.touch .controls {
+  position: relative;
+  display: flex;
+  width: 100%;
+  max-width: 640px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 24px 24px;
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.stick {
+  position: relative;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #333 0 55%, #222 56% 100%);
+  border: 3px solid #555;
+  touch-action: none;
+}
+.knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 64px;
+  height: 64px;
+  margin: -32px 0 0 -32px;
+  border-radius: 50%;
+  background: #880000; /* a red ball-top, like an old joystick */
+  border: 3px solid #ff7777;
+  pointer-events: none;
+}
+
+.fire {
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  background: #880000;
+  border: 4px solid #ff7777;
+  touch-action: none;
+}
+.fire.down { background: #ff7777; }
+
+/* Pause and boss buttons in the corner during play (keys: P or Esc, and B). */
+.playbtns { display: none; }
+body.playing .playbtns, body.touch .playbtns {
+  display: flex;
+  gap: 6px;
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  right: max(8px, env(safe-area-inset-right));
+  z-index: 2;
+}
+/* On touch screens away from play, the corner holds a BACK button (Esc) instead,
+   to back out of a menu choice; during play it's pause and boss. */
+body.touch:not(.playing):not(.ontitle) .pausebtn, body.touch:not(.playing) .bossbtn { display: none; }
+.backbtn { display: none; }
+body.touch:not(.playing) .backbtn { display: block; }
+.playbtns button {
+  min-width: 48px;
+  height: 44px;
+  border-radius: 8px;
+  background: #333;
+  border: 2px solid #777;
+  color: #fff;
+  font: bold 14px monospace;
+  opacity: 0.75;
+  touch-action: none;
+}
+.playbtns button:hover, .playbtns button:focus-visible { opacity: 1; }
+/* With a mouse they show only while it moves, so they don't sit over the score. */
+body.playing:not(.touch) .playbtns { opacity: 0; pointer-events: none; transition: opacity 0.4s; }
+body.playing.mousemoved:not(.touch) .playbtns { opacity: 1; pointer-events: auto; }
+
+/* The boss screen: a plain spreadsheet over everything. */
+.boss[hidden] { display: none; }
+.boss {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  background: #fff;
+  color: #222;
+  font: 13px Arial, Helvetica, sans-serif;
+  overflow: auto;
+}
+body.boss #game, body.boss .controls, body.boss .playbtns { visibility: hidden; }
+.sheet-bar { display: flex; gap: 18px; padding: 8px 12px; background: #f1f1f1; border-bottom: 1px solid #ccc; }
+.sheet-formula { display: flex; gap: 12px; padding: 6px 12px; border-bottom: 1px solid #ccc; font-family: Consolas, monospace; }
+.sheet-formula .cell { min-width: 48px; color: #555; border-right: 1px solid #ccc; }
+.sheet { border-collapse: collapse; margin: 0; }
+.sheet th, .sheet td { border: 1px solid #d4d4d4; padding: 3px 10px; min-width: 90px; text-align: right; white-space: nowrap; }
+.sheet td:first-of-type { text-align: left; }
+.sheet thead th, .sheet tbody th { background: #f1f1f1; color: #555; font-weight: normal; min-width: 30px; text-align: center; }
+.sheet td.sel { outline: 2px solid #1a73e8; outline-offset: -2px; }
+
+/* Portrait phones in play: the picture and the controls sit at the bottom, leaving
+   the space above for the crew's rooms (drawn on #crew). */
+@media (orientation: portrait) {
+  /* (on every screen, not only in play, so the controls stay put) */
+  body.touch main { justify-content: flex-end; }
+  body.touch .controls { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  /* a margin either side, so the picture's frame shows */
+  body.touch #game { width: min(calc(100vw - 16px), calc((100dvh - 236px) * 4 / 3)); }
+  /* pause (or BACK, in the menus) in the top-left corner and boss in the
+     top-right, the title between */
+  body.touch .playbtns {
+    left: max(8px, env(safe-area-inset-left));
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  body.touch .playbtns button { pointer-events: auto; }
+}
+
+/* Landscape phones: the controls float over the black space beside the picture. */
+@media (orientation: landscape) and (max-height: 600px) {
+  /* Landscape phones: the picture leaves a column free on each side, the stick in
+     the left one and JUMP in the right, so nothing covers the game. */
+  /* no title in landscape: the picture uses nearly the full height, centred,
+     with a few pixels to spare so the score line isn't clipped at the top
+     (the same in the menus, so nothing moves) */
+  body.touch #game { width: min(calc((100dvh - 12px) * 4 / 3), calc(100vw - 280px)); }
+  /* the pause button in the top-left corner, boss in the top-right, so the rooms
+     down either side start at the same height */
+  body.touch .playbtns {
+    left: max(8px, env(safe-area-inset-left));
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  body.touch .playbtns button { pointer-events: auto; }
+  body.touch .controls {
+    position: fixed;
+    inset: 0;
+    max-width: none;
+    display: flex;
+    /* in the bottom corners, leaving the space above them for the crew's rooms */
+    align-items: flex-end;
+    justify-content: space-between;
+    padding: 0 max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    pointer-events: none;
+  }
+  body.touch .stick, body.touch .fire { pointer-events: auto; opacity: 0.85; }
+  body.touch .stick { width: 112px; height: 112px; }
+  body.touch .knob { width: 48px; height: 48px; margin: -24px 0 0 -24px; }
+  body.touch .fire { width: 96px; height: 96px; }
+}
+
+body.touch.ontitle .backbtn { display: none; }

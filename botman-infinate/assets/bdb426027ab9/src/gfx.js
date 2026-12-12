@@ -151,6 +151,18 @@
       '...33...', '...11...', '..2222..', '..2222..', '..2222..', '...11...',
       '22222222', '1.2222.1', '..2222..', '..1111..', '.2....2.', '11....11',
     ],
+    ladderA: [ // back view on a ladder: the climbing frames, arms reaching up instead of out
+      '.1.33...', '.2.11...', '..2222..', '..2222..', '..2222..', '...11...',
+      '.222222.', '..22222.', '..22221.', '..1111..', '.2....2.', '11.....1',
+    ],
+    ladderB: [ // both hands up, legs together (also sliding down)
+      '.1.33.1.', '.2.11.2.', '..2222..', '..2222..', '..2222..', '...11...',
+      '.222222.', '..2222..', '..2222..', '..1111..', '..2..2..', '.11..11.',
+    ],
+    ladderC: [ // both hands up, legs wide
+      '.1.33.1.', '.2.11.2.', '..2222..', '..2222..', '..2222..', '...11...',
+      '.222222.', '..2222..', '..2222..', '..1111..', '.2....2.', '11....11',
+    ],
     leap: [ // mid-jump: leaning forward, front arm reaching, legs tucked
       '....3...', '....1...', '...2222.', '...2233.', '...2222.', '2...11..',
       '.2222222', '..2222.1', '..2222..', '..1111..', '.22..22.', '.1....1.',
@@ -176,6 +188,10 @@
     cheer: [ // freshly assembled: both arms raised
       '1..33..1', '2..11..2', '2.2222.2', '2.3223.2', '2.2222.2', '.2.11.2.',
       '..2222..', '..2222..', '...22...', '..1111..', '..2..2..', '.11..11.',
+    ],
+    thumbsUp: [
+      '...33...', '...11...', '..2222..', '..3223.1', '..2222.2', '...11.22',
+      '..22222.', '.22222..', '.2.22...', '..1111..', '..2..2..', '.11..11.',
     ],
     arrive: [ // arms and legs flung wide (the title screen uses it)
       '2..33..2', '.2.11.2.', '..2222..', '..3223..', '..2222..', '...11...',
@@ -246,6 +262,56 @@
     return c;
   }
 
+  // A one-pixel line around the outside of a sprite (not into the gaps between
+  // its arms and legs), a pixel bigger each way: drawn at the sprite's x - 1, y - 1.
+  function outline(name, colour, flip = false, rot = 0) {
+    const key = 'outline:' + name + ':' + colour + ':' + flip + ':' + rot;
+    let c = spriteCache.get(key);
+    if (c) return c;
+    const src = sprite(name, colour, [colour, colour], flip, rot);
+    const w = src.width + 2, h = src.height + 2;
+    c = makeCanvas(w, h);
+    const g = c.getContext('2d');
+    g.drawImage(src, 1, 1);
+    const px = g.getImageData(0, 0, w, h);
+    const solid = (x, y) => x >= 0 && y >= 0 && x < w && y < h && px.data[(y * w + x) * 4 + 3] > 0;
+    // the space outside: everything empty that can be reached from the edges
+    const outside = new Uint8Array(w * h), queue = [];
+    for (let x = 0; x < w; x++) queue.push([x, 0], [x, h - 1]);
+    for (let y = 0; y < h; y++) queue.push([0, y], [w - 1, y]);
+    while (queue.length) {
+      const [x, y] = queue.pop();
+      if (x < 0 || y < 0 || x >= w || y >= h || outside[y * w + x] || solid(x, y)) continue;
+      outside[y * w + x] = 1;
+      queue.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = C64[colour];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (outside[y * w + x] && (solid(x + 1, y) || solid(x - 1, y) || solid(x, y + 1) || solid(x, y - 1))) g.fillRect(x, y, 1, 1);
+    }
+    spriteCache.set(key, c);
+    return c;
+  }
+
+  // The upgrades as little pictures, 8 pixels square: 'shield', 'boots' or
+  // 'rotor'. level 0 draws one greyed out; boots are coloured by their level.
+  function kitIcon(g, kind, x, y, { level = 1, flash = false, spin = 4 } = {}) {
+    const r = (c, rx, ry, w, h) => { g.fillStyle = C64[c]; g.fillRect(x + rx, y + ry, w, h); };
+    if (kind === 'shield') {
+      const c = level ? (flash ? WHITE : LBLUE) : DGREY;
+      r(c, 1, 0, 6, 1); r(c, 0, 1, 8, 4); r(c, 1, 5, 6, 1); r(c, 2, 6, 4, 1); r(c, 3, 7, 2, 1);
+      if (level) r(CYAN, 2, 2, 2, 2);
+    } else if (kind === 'boots') {
+      const c = level ? [ORANGE, LRED, YELLOW][Math.min(level, 3) - 1] : DGREY;
+      r(c, 2, 0, 3, 5); r(c, 1, 5, 7, 2); r(level ? GREY : BLACK, 1, 7, 7, 1);
+    } else {
+      const c = level ? LGREY : DGREY, span = level ? spin : 4;
+      r(level ? CYAN : DGREY, 4 - span, 1, span * 2, 1);
+      r(c, 3, 2, 2, 4); r(c, 2, 6, 4, 2);
+    }
+  }
+
   // ---------------------------------------------------------------- character tiles
   // 4 double-wide pixels by 8 rows, like multicolor characters.
   const TILES = {
@@ -286,6 +352,7 @@
   }
 
   root.Gfx = {
+    outline, kitIcon,
     C64, FONT, ART, SHARED, SCHEMES, LOOKS, text, sprite, tile,
     colour: { BLACK, WHITE, RED, CYAN, PURPLE, GREEN, BLUE, YELLOW, ORANGE, BROWN, LRED, DGREY, GREY, LGREEN, LBLUE, LGREY },
   };

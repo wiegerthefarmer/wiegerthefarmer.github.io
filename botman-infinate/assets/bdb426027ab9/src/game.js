@@ -173,7 +173,7 @@
     if (pauseBtn) {
       pauseBtn.addEventListener('pointerdown', (e) => {
         e.preventDefault(); e.stopPropagation(); sound.init();
-        if (game.state === 'play' || (game.state === 'title' && game.menu.step === 'mode')) { pressed.KeyP = true; anyPressed = true; }
+        if (watchingReplay() || game.state === 'play' || (game.state === 'title' && game.menu.step === 'mode')) { pressed.KeyP = true; anyPressed = true; }
       });
     }
     // Show the touch controls on touch screens (and on the first touch anywhere),
@@ -243,9 +243,10 @@
     const hi = loadHi(); // carry over the old single best score
     return hi ? [{ name: '???', score: hi, level: 1 }] : [];
   }
-  function saveScores() {
-    try { localStorage.setItem('boltwalker.scores', JSON.stringify(game.scores)); } catch (e) { /* storage unavailable */ }
-  }
+  // (Scores and replays live online now: MINE is read by your initials. The old
+  // local table, best score and ghosts are cleared away.)
+  function saveScores() {}
+  try { for (const k of ['boltwalker.scores', 'boltwalker.hi', 'botman.ghosts']) localStorage.removeItem(k); } catch (e) { /* storage unavailable */ }
   // Title music: tune 0 is the original theme, every later number a generated one.
   function loadTune() {
     try {
@@ -254,13 +255,23 @@
       return Number.isInteger(v) && v >= 0 ? v : -1; // -1: nothing played yet, so the first tune is 0
     } catch (e) { return -1; }
   }
+  function startMenuTheme(index) {
+    sound.theme(index);
+    game.themeStartedAt = game.time;
+    game.titleTime = 0;
+    game.titleBot = null;
+    game.titleSwapAt = undefined;
+  }
+
+  function syncTitleTime() {
+    game.titleTime = sound.themeTime ?? (game.time - (game.themeStartedAt ?? game.time));
+  }
+
   function playNextTune() {
     game.tune = game.tune + 1;
     try { localStorage.setItem('botman.tune', String(game.tune)); } catch (e) { /* storage unavailable */ }
-    sound.theme(game.tune);
+    startMenuTheme(game.tune);
     game.tuneShown = 3; // seconds to show "TUNE n" on the title
-    // a new tune opens with its own do... mi... so...: the robot rises again with it
-    if (game.state === 'title') { game.titleTime = 0; game.titleBot = null; }
   }
 
   // Your initials, remembered from the first time you make the table.
@@ -271,7 +282,10 @@
   // sample per frame of play (level, position, pose), so a later attempt at the
   // same code can race it. A few codes are kept, the most recent first.
   const MAX_GHOSTS = 8;
-  const GHOST_POSES = ['', 'stand', 'walk1', 'walk2', 'climbA', 'climbB', 'climbC', 'leap', 'arrive', 'rope1', 'rope2', 'pole', 'lie1', 'lie2', 'cheer', 'walk3'];
+  const GHOST_POSES = ['', 'stand', 'walk1', 'walk2', 'climbA', 'climbB', 'climbC', 'leap', 'arrive', 'rope1', 'rope2', 'pole', 'lie1', 'lie2', 'cheer', 'walk3']; // 4 bits: full
+  // The newer ladder sprites travel under the old climbing names (and are drawn from them).
+  const GHOST_SAVED_AS = { ladderA: 'climbA', ladderB: 'climbC', ladderC: 'climbC' };
+  const GHOST_DRAWN_AS = { climbA: 'ladderA', climbC: 'ladderC' };
   function loadGhosts() {
     try { const g = JSON.parse(localStorage.getItem('botman.ghosts') || '[]'); return Array.isArray(g) ? g : []; } catch (e) { return []; }
   }
@@ -281,7 +295,7 @@
   // One frame of the robot as a number: level, x, y and pose (0 = not shown).
   function ghostSample() {
     const ps = Player.pose(player);
-    const n = GHOST_POSES.indexOf(ps.name);
+    const n = GHOST_POSES.indexOf(GHOST_SAVED_AS[ps.name] || ps.name);
     const pose = n > 0 ? n * 8 + (ps.flip ? 4 : 0) + (ps.rot & 3) : 0;
     const x = Math.max(0, Math.min(511, Math.round(player.x))), y = Math.max(0, Math.min(255, Math.round(player.y)));
     return ((Math.min(game.level, 127) * 512 + x) * 256 + y) * 128 + pose;
@@ -290,9 +304,10 @@
     const pose = v % 128; v = (v - pose) / 128;
     const y = v % 256; v = (v - y) / 256;
     const x = v % 512, level = (v - x) / 512;
-    return { level, x, y, name: GHOST_POSES[pose >> 3], flip: !!(pose & 4), rot: pose & 3 };
+    return { level, x, y, name: GHOST_DRAWN_AS[GHOST_POSES[pose >> 3]] || GHOST_POSES[pose >> 3], flip: !!(pose & 4), rot: pose & 3 };
   }
-  // Keep this run's path if it beats the best on its code.
+  // Keep this run's path if it beats the best on its code. (No longer called:
+  // ghosts come from the world's stored runs.)
   function keepGhost(rec, score, level) {
     if (!rec || !rec.track || !rec.track.length || rec.speeds.length !== 1 || !score || rec.mode) return;
     const list = loadGhosts();
@@ -389,7 +404,7 @@
   game.tune = loadTune();
   game.tuneShown = 0;
   game.demo = { soundWasOn: false };
-  game.scores = loadScores();
+  game.scores = Online.on ? [] : loadScores();
   game.hi = game.scores.length ? game.scores[0].score : 0;
 
   // Gameplay randomness comes from the level's seed, so the same inputs always play
@@ -435,7 +450,9 @@
   const FLOOR_ROWS = Level.FLOORS[0] - Level.FLOORS[1];                       // 5: one floor
   function loadLevel(n, seed, got, kind) {
     game.level = n;
-    game.lv = generateLevel(n, seed, game.run.rules, kind, game.practice && game.practice.style);
+    game.lv = generateLevel(n, seed, game.run.rules, kind, game.practice && game.practice.style, game.run.seed, game.run.weights);
+    // rules 15: the level's own hazards and enemies, on their own clock
+    game.threats = game.run.rules >= 15 && !kind ? Threats.create(game.lv) : null;
     game.scheme = SCHEMES[(n - 1) % SCHEMES.length];
     game.bolts = game.lv.bolts.map((b, i) => ({ ...b, got: !!(got && got[i]) }));
     game.bolts.forEach((b, i) => { if (b.got) triggerEffects(i, false); }); // a returning player's traps stay sprung
@@ -443,6 +460,10 @@
     // Moving ladders: rows-based top/bottom like any ladder, recomputed as they move.
     game.lifts = (game.lv.lifts || []).map((l) => ({ ...l, lift: true, top: l.y / TILE, bottom: (l.y + l.h) / TILE }));
     game.liftClock = 0;
+    // rules 13: swinging ropes, on the level's own clock (so replays match)
+    game.swings = (game.lv.swings || []).map((sw) => ({ ...sw }));
+    game.swingClock = 0;
+    for (const sw of game.swings) Player.moveSwing(sw, 0);
   }
   // Put level k into the tower with its row 0 on screen row `off` (negative: above).
   function endlessAdd(k, off) {
@@ -464,7 +485,7 @@
       solid: Array.from({ length: H }, () => new Array(W).fill(false)), ladders: [], effects: [], bolts: [], crawlers: [], lifts: [], ramps: [],
       start: { x: 0, row: H - 1 }, seed: endlessSeed(1), name: '', sparkInterval: 5, sparkSpeed: 33, maxSparks: 1,
     };
-    game.bolts = []; game.crawlers = []; game.lifts = []; game.liftClock = 0;
+    game.bolts = []; game.crawlers = []; game.lifts = []; game.liftClock = 0; game.swings = []; game.threats = null;
     game.endless = { climbed: 0, risen: 0, lavaY: SCREEN_H + 24, scroll: 0, wait: 3, above: [], levels: [], tick: 0, hazard: game.practice ? game.practice.hazard : hazardFor(game.run.code) };
     endlessAdd(1, 0);
     if (!game.practice) endlessAdd(2, -LEVEL_ROWS);
@@ -623,7 +644,7 @@
     }
   }
 
-  function startLevel(n, got) {
+  function startLevel(n, got, damagedLegs = false) {
     if (game.run.mode === 'lava') { // endless: the levels one on top of the other
       game.levelFrame0 = 0;
       startEndless();
@@ -636,7 +657,9 @@
     game.endless = null;
     game.levelFrame0 = game.record ? game.record.frames.length : game.replay ? game.replay.i : 0; // for lining the ghost up
     loadLevel(n, game.practice ? game.practice.seed : Runs.levelSeed(game.run.seed, n), got);
+    noteLevel();
     game.rng = seededRandom(game.lv.seed ^ 0x5eed);
+    if (game.lv.puzzle && !game.replay && !game.practice) countBridgeHint();
     spawnPlayer(true);
     game.state = 'intro';
     game.timer = 2;
@@ -651,7 +674,8 @@
     game.levelFrame0 = game.record ? game.record.frames.length : game.replay ? game.replay.i : 0;
     loadLevel(n, Runs.levelSeed(game.run.seed, 5000 + n), null, 'bonus');
     game.rng = seededRandom(game.lv.seed ^ 0x5eed);
-    game.bonusStage = { time: BONUS_TIME, result: null };
+    game.bonusStage = { time: BONUS_TIME, result: null, damagedLegs: player.damagedLegs };
+    noteLevel();
     spawnPlayer(true);
     game.state = 'intro';
     game.timer = 2;
@@ -660,6 +684,7 @@
   function endBonus(allBolts) {
     const b = game.bonusStage;
     b.result = allBolts ? 'clear' : 'time';
+    noteClear();
     game.state = 'clear';
     game.timer = 2.6;
     game.clearClock = 0;
@@ -670,10 +695,11 @@
     sound.song('clear');
   }
 
-  function spawnPlayer(arriving) {
+  function spawnPlayer(arriving, damagedLegs = false) {
     const s = game.lv.start;
     for (const k of Object.keys(player)) delete player[k];
-    Object.assign(player, Player.create(s.x * TILE + TILE / 2, s.row * TILE, s.x < W / 2 ? 1 : -1, arriving), { stepCount: 0, climbNote: 0 });
+    Object.assign(player, Player.create(s.x * TILE + TILE / 2, s.row * TILE, s.x < W / 2 ? 1 : -1, arriving), { stepCount: 0, climbNote: 0, damagedLegs });
+    game.repairHold = 0; game.repairNeedsRelease = false; game.shieldGrace = 0; game.newBot = false;
     // Where each part of the robot flies in from when it assembles.
     player.pieceStarts = PIECES.map(() => {
       const a = Math.random() * Math.PI * 2, d = 70 + Math.random() * 90;
@@ -683,6 +709,8 @@
     });
     game.sparks = [];
     game.stones = [];
+    if (game.threats) game.threats.shots = [];
+    game.gliding = false;
     game.stoneTimer = (game.lv.stoneInterval || 4) / 2;
     game.warnings = [];
     game.sparkTimer = game.lv.sparkInterval;
@@ -698,12 +726,11 @@
   // mask per frame of play); a replay feeds a recording back in instead.
   // mode: 'lava' for endless (one player), else a normal run.
   // Which rules a run plays under (see Level.RULES): a replay keeps its own (runs
-  // from before rules were recorded are 1); a challenge race takes the run's; daily
-  // runs before RULES_DAILY_FROM keep the first rules all their day, so a score
-  // and ghost being chased don't change under you; anything new gets the latest.
+  // from before rules were recorded are 1); a challenge race takes the run's.
+  // New non-daily runs use the latest rules.
   // The first day each rules version was used for the daily runs: a day's daily
   // keeps one version all day, so a score and ghost being chased never change.
-  const DAILY_RULES = [['2026-12-11', 9]];
+  const DAILY_RULES = [['2026-12-11', 12], ['2026-12-12', 16]] // (the 12th's first runs were rules 15: their replays keep it);
   function rulesFor(code, replay, given) {
     if (replay) return replay.rules || 1;
     if (given) return given;
@@ -714,18 +741,39 @@
     }
     return Level.RULES;
   }
-  function beginRun(code, speeds, replay, mode, rules, practice = null) {
+  // weights (rules 15): given to replay or race a run with its own; left out, a
+  // new run fetches them (see below).
+  function beginRun(code, speeds, replay, mode, rules, practice = null, weights = undefined) {
     game.practice = practice;
     const lava = (replay ? replay.mode : mode) === 'lava';
     game.run = { code, seed: Runs.runSeed(code), daily: code.startsWith('DAILY-'), mode: lava ? 'lava' : '', rules: rulesFor(code, replay, rules) };
+    // rules 15: the favourites weights the levels are made with (a replay keeps its own)
+    game.run.weights = replay ? replay.weights || null : weights || null;
+    game.favs = []; game.favRun = false; // favourites picked during this run, posted at its end
     if (!replay && !practice) fetchWorldCut(game.run.daily, lava);
     // how many runs this browser has started: the first few show the controls
     try { game.runsPlayed = Number(localStorage.getItem('botman.runs')) || 0; if (!replay && !practice) localStorage.setItem('botman.runs', String(++game.runsPlayed)); } catch (e) { game.runsPlayed = 99; }
     game.players = speeds.slice(0, lava ? 1 : 4).map((speed) => ({ score: 0, lives: 3, level: 1, speed, got: null }));
-    game.crewBolts = 0; game.crewTransfers = [];
+    game.crewBolts = 0; game.crewTransfers = []; game.pointsFlash = 0;
+    game.upgrades = { shields: 0, shieldsBought: 0, boots: 0, bootsBought: 0, rotor: 0, rotorsBought: 0, livesSalvaged: 0, spare: { shields: 0, boots: 0, rotors: 0 } };
+    game.summaryQuit = false; game.summaryResigned = false;
+    game.repair = null; game.repairHold = 0;
     game.hazardDeath = null; game.zoom = null;
-    game.replay = replay ? { frames: Runs.unpackFrames(replay.frames), i: 0, rep: replay, resume: !!replay.resume } : null;
-    game.record = replay || practice ? null : { code, speeds: speeds.slice(0, lava ? 1 : 4), frames: [], track: speeds.length === 1 && !lava ? [] : null, when: Date.now(), mode: game.run.mode, rules: game.run.rules };
+    game.stats = null;
+    game.replay = replay ? { frames: Runs.unpackFrames(replay.frames), i: 0, rep: replay, resume: !!replay.resume, paused: false, rate: 0, skipTo: replay.skipTo || 0 } : null;
+    game.record = replay || practice ? null : { id: newReplayCode(), code, speeds: speeds.slice(0, lava ? 1 : 4), frames: [], track: speeds.length === 1 && !lava ? [] : null, when: Date.now(), mode: game.run.mode, rules: game.run.rules, weights: game.run.weights };
+    // A new rules 15 run fetches everyone's favourites from before today, to weight
+    // its levels (from level 2: the first is already made); play waits for them.
+    game.weightsPending = false;
+    if (game.record && game.run.rules >= 15 && !lava && weights === undefined && Online.on) {
+      const record = game.record;
+      game.weightsPending = true;
+      const day = (game.run.daily ? code : Runs.dailyCode()).slice(6);
+      Promise.resolve().then(() => Online.favWeights(new Date(day + 'T05:00:00Z'))).then(
+        (w) => { if (game.record === record) { game.run.weights = record.weights = w; } },
+        () => {},
+      ).finally(() => { if (game.record === record) game.weightsPending = false; });
+    }
     // the best score anyone has posted on this run code: shown as HI, and beating it
     // is celebrated with a free life. Fixed when play starts, so replays match.
     game.beatTarget = false; game.hiFlash = 0;
@@ -760,7 +808,7 @@
     const best = game.players.reduce((a, P) => (P.score > a.score ? P : a), game.players[0]);
     if (game.endless) best.level = Math.max(1, game.endless.climbed); // endless: how many floors, not levels
     const rep = {
-      id: newReplayCode(),
+      id: rec.id || newReplayCode(),
       code: rec.code, speeds: rec.speeds, name: loadName() || '???',
       score: best.score, level: best.level, when: rec.when, quit: !!quit,
       frames: Runs.packFrames(rec.frames),
@@ -768,8 +816,8 @@
       target: rec.target || 0,
       mode: rec.mode || '',
       track: rec.track && rec.track.length ? Runs.packTrack(rec.track) : '',
+      weights: rec.weights || null,
     };
-    keepGhost(rec, best.score, best.level);
     return rep;
   }
 
@@ -781,9 +829,11 @@
   }
 
   function endReplay() {
+    game.repair = null; game.repairHold = 0;
+    sound.setPaused(false);
     game.replay = null;
-    if (game.replayBack) { const tab = game.replayBack; game.replayBack = null; sound.theme(game.tune); showScores(30, false, tab); }
-    else openReplays(true);
+    if (game.replayBack) { const tab = game.replayBack; game.replayBack = null; showScores(30, false, tab); }
+    else openReplays();
   }
 
   // Hot-seat turns: the current player's numbers live on game.* while they play.
@@ -810,24 +860,29 @@
 
   // Paused: RESUME, RESTART RUN or QUIT TO TITLE, picked with up/down and fire, or
   // by clicking (R restarts and Q quits at once).
-  const RUN_PAUSE = ['RESUME', 'SAVE AND QUIT', 'RESTART RUN', 'QUIT TO TITLE', 'RESET THE C64'];
+  const RUN_PAUSE = ['RESUME', 'SAVE AND QUIT', 'RESTART RUN', 'END RUN AND SCORE IT', 'QUIT TO TITLE', 'RESET THE C64'];
   const PRACTICE_PAUSE = ['RESUME', 'RESTART PRACTICE', 'BACK TO PRACTICE'];
   const TITLE_PAUSE = ['RESUME', 'RESET THE C64'];
   const pauseItems = () => (game.state === 'title' ? TITLE_PAUSE : game.practice ? PRACTICE_PAUSE : RUN_PAUSE);
+  // The pause menu's rows are a row and a half apart, so they're easy to tell
+  // apart (and to tap): item i's text sits at row pauseRow(i).
+  const PAUSE_TOP = 12, PAUSE_STEP = 1.5;
+  const pauseRow = (i) => PAUSE_TOP + i * PAUSE_STEP;
   function updatePauseMenu() {
     const items = pauseItems();
     let pick = -1;
     if (click) {
       delete pressed.Enter;
-      const row = clickRow();
-      if (row >= 12 && row < 12 + items.length) pick = row - 12;
+      // each item's tap area runs from just above its text to the next item's
+      const i = Math.floor((click.y - (PAUSE_TOP * 8 - 2)) / (PAUSE_STEP * 8));
+      if (i >= 0 && i < items.length) pick = i;
     }
     const n = items.length;
     if (hit('ArrowUp', 'KeyW')) { game.pauseSel = (game.pauseSel + n - 1) % n; sound.sfx('climb', 67); }
     if (hit('ArrowDown', 'KeyS')) { game.pauseSel = (game.pauseSel + 1) % n; sound.sfx('climb', 60); }
     if (hit('Space', 'Enter', 'KeyZ', 'KeyX')) pick = game.pauseSel;
-    if (items === RUN_PAUSE && hit('KeyQ')) pick = 3;
-    if (items === RUN_PAUSE && hit('KeyR')) pick = 2;
+    if (items === RUN_PAUSE && hit('KeyQ')) pick = items.indexOf('QUIT TO TITLE');
+    if (items === RUN_PAUSE && hit('KeyR')) pick = items.indexOf('RESTART RUN');
     if (items === PRACTICE_PAUSE && hit('KeyR')) pick = 1;
     if (items === PRACTICE_PAUSE && hit('KeyQ')) pick = 2;
     const what = items[pick];
@@ -836,6 +891,7 @@
     if (what === 'RESTART RUN' || what === 'RESTART PRACTICE') restartRun();
     if (what === 'BACK TO PRACTICE') finishPractice('CHOOSE A LEVEL OR TRY AGAIN.');
     if (what === 'QUIT TO TITLE') quitToTitle();
+    if (what === 'END RUN AND SCORE IT') resignRun();
     if (what === 'RESET THE C64') { game.paused = false; resetC64(); }
   }
 
@@ -867,11 +923,12 @@
     return null;
   }
   function saveAndQuit() {
+    postStats('saved');
     saveTurn();
     const rec = game.record, g = game.startGhost;
     const saved = rec
       ? {
-        code: rec.code, speeds: rec.speeds, when: rec.when, frames: Runs.packFrames(rec.frames), target: rec.target || 0, mode: rec.mode || '', rules: rec.rules || 1,
+        code: rec.code, speeds: rec.speeds, when: rec.when, frames: Runs.packFrames(rec.frames), target: rec.target || 0, mode: rec.mode || '', rules: rec.rules || 1, weights: rec.weights || null, id: rec.id,
         track: rec.track && rec.track.length ? Runs.packTrack(rec.track) : '',
         ghost: g ? { track: Runs.packTrack(g.track), score: g.score, name: g.name } : null,
       }
@@ -886,7 +943,7 @@
   function continueRun(v) {
     try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* storage unavailable */ }
     if (typeof v.frames === 'string') {
-      beginRun(Runs.normaliseCode(v.code), v.speeds, { frames: v.frames, resume: true, track: v.track, when: v.when, target: v.target || 0, mode: v.mode || '', rules: v.rules || 1 });
+      beginRun(Runs.normaliseCode(v.code), v.speeds, { frames: v.frames, resume: true, track: v.track, when: v.when, target: v.target || 0, mode: v.mode || '', rules: v.rules || 1, weights: v.weights || null, id: v.id });
       game.startGhost = v.ghost ? makeGhost(v.ghost.track, v.ghost.score, v.ghost.name) : null;
       sound.hush = true; // not a peep while it races through
       return;
@@ -903,6 +960,7 @@
   function handOver() {
     const r = game.replay;
     game.record = {
+      id: r.rep.id || newReplayCode(), weights: game.run.weights,
       code: game.run.code, speeds: game.players.map((P) => P.speed), frames: r.frames.slice(), when: r.rep.when || Date.now(), target: r.rep.target || 0, mode: game.run.mode, rules: game.run.rules,
       track: game.players.length === 1 ? (r.rep.track ? Runs.unpackFrames(r.rep.track) : []) : null,
     };
@@ -913,6 +971,13 @@
     game.pauseSel = 0;
   }
   function drawResuming() {
+    if (game.replay && game.replay.skipTo) {
+      ctx.fillStyle = C64[K.BLACK];
+      ctx.fillRect(OX + 64, OY + 11 * 8 - 4, 192, 3 * 8 + 8);
+      centre('ON TO LEVEL ' + game.replay.skipTo, 11, K.WHITE);
+      centre('#'.repeat(Math.round((24 * game.level) / game.replay.skipTo)).padEnd(24, '.'), 13, K.LGREEN);
+      return;
+    }
     if (!(game.replay && game.replay.resume)) return;
     ctx.fillStyle = C64[K.BLACK];
     ctx.fillRect(OX + 64, OY + 11 * 8 - 4, 192, 3 * 8 + 8);
@@ -924,15 +989,117 @@
   function quitToTitle() {
     game.paused = false;
     saveTurn();
-    endGame(true);
+    if (game.run?.rules >= 10 && !game.practice) {
+      game.summaryQuit = true;
+      game.state = 'over';
+      game.timer = 0;
+    } else endGame(true);
+  }
+
+  // ---------- favourites (rules 15) ----------
+  // A level (on its LEVEL CLEAR) or the whole run (on its summary) can be
+  // favourited: F, or a tap on the line that says so. They're posted when the run
+  // ends, with its replay code, under the player's initials.
+  const canFavourite = () => !!(game.run && game.run.rules >= 15 && !game.replay && !game.practice && !game.endless && Online.on);
+  // A thumbs up (a favourite) or a thumbs down for the level just cleared. A
+  // thumbs down is kept with the favourites (vote -1): it makes the level's
+  // style and threats less likely in later days' runs. Voting the same way
+  // again takes it back.
+  function voteLevel(v) {
+    const i = game.favs.findIndex((f) => f.kind === 'level' && f.level === game.level);
+    const was = i >= 0 ? game.favs[i].vote || 1 : 0;
+    if (i >= 0) game.favs.splice(i, 1);
+    if (was === v) sound.sfx('climb', 60);
+    else {
+      game.favs.push({ kind: 'level', code: game.run.code, level: game.level, rules: game.run.rules, style: game.lv.style, threats: game.lv.threats || [], weights: game.run.weights, title: game.lv.name, score: game.score, ...(v < 0 ? { vote: -1 } : {}) });
+      sound.sfx(v > 0 ? 'oneup' : 'climb', v > 0 ? undefined : 52);
+    }
+    const cur = game.stats && game.stats.levels.at(-1);
+    if (cur && cur.n === game.level && !cur.bonus) cur.vote = levelVote();
+  }
+  const levelVote = () => { const f = (game.favs || []).find((x) => x.kind === 'level' && x.level === game.level); return f ? f.vote || 1 : 0; };
+  const favLevelOn = () => levelVote() > 0;
+
+  // ---------- play stats (docs/ONLINE.md): one record a run, sent when it ends ----------
+  // Every level played (its style, time, lives lost and what took them, bolts,
+  // the vote), what was bought in the store, and how the run ended. Not for
+  // replays, practice or endless runs.
+  const tracking = () => !!(game.record && !game.replay && !game.practice && game.run && game.run.mode !== 'lava');
+  function noteLevel() {
+    if (!tracking()) return;
+    const st = game.stats || (game.stats = { started: Date.now(), levels: [], buys: [] });
+    const last = st.levels.at(-1), bonus = !!game.bonusStage;
+    if (last && last.n === game.level && !last.done && !!last.bonus === bonus) return; // (the next bot, same level)
+    st.levels.push({ n: game.level, style: bonus ? 'bonus' : game.lv.style, pic: game.lv.picture || '', t0: game.time, lost: 0, deaths: [], done: false, vote: 0, ...(bonus ? { bonus: true } : {}) });
+  }
+  function noteDeath(cause) {
+    const cur = game.stats && game.stats.levels.at(-1);
+    if (cur && !cur.done) { cur.lost++; cur.deaths.push(String(cause).slice(0, 8)); }
+  }
+  function noteClear() {
+    const cur = game.stats && game.stats.levels.at(-1);
+    if (!cur || cur.done) return;
+    cur.done = true;
+    cur.t = Math.round((game.time - cur.t0) * 10) / 10;
+    cur.bolts = game.bolts.filter((b) => b.got && !b.stolen).length;
+    cur.of = game.bolts.length;
+    cur.stolen = game.bolts.filter((b) => b.stolen).length;
+  }
+  function postStats(ended, rep) {
+    const st = game.stats;
+    game.stats = null;
+    if (!st || !st.levels.length || !Online.on) return;
+    const levels = st.levels.map((l) => {
+      const t = l.done ? l.t : Math.round((game.time - l.t0) * 10) / 10;
+      return { n: l.n, s: l.style, ...(l.pic ? { p: l.pic } : {}), t, done: l.done ? 1 : 0, lost: l.lost, ...(l.deaths.length ? { d: l.deaths } : {}), ...(l.done ? { b: l.bolts, of: l.of, st: l.stolen } : {}), ...(l.vote ? { v: l.vote } : {}) };
+    });
+    Online.addPlay({
+      name: loadName() || '', code: game.run.code, rules: game.run.rules, mode: game.run.mode || '', speed: game.speed,
+      touch: document.body.classList.contains('touch'), ended,
+      secs: Math.round(levels.reduce((a, l) => a + l.t, 0)), wall: Math.round((Date.now() - st.started) / 1000),
+      level: game.level, score: rep ? rep.score : game.score, levels, buys: st.buys,
+    }).catch(() => {});
+  }
+  function postFavs(rep) {
+    const name = loadName(), list = (game.favs || []).slice();
+    if (game.favRun && rep) list.push({ kind: 'run', code: game.run.code, level: rep.level, rules: game.run.rules, weights: game.run.weights, title: 'WHOLE RUN', score: rep.score });
+    game.favs = []; game.favRun = false;
+    if (!name || !Online.on) return;
+    for (const f of list) Online.addFav({ ...f, name, run: rep && !rep.quit ? rep.id : '' }).catch(() => {});
+  }
+  // Play a favourite level again (like Practice: one level, scored on its own).
+  function playFav(f) {
+    const practice = { level: f.level, seed: Runs.levelSeed(Runs.runSeed(f.code), f.level), label: 'FAVOURITE', fav: true };
+    sound.sfx('bolt');
+    beginRun(f.code, [game.speed], null, '', f.rules, practice, f.weights || null);
+  }
+  // Watch a favourite: the run's replay, raced through to the level that was liked.
+  function watchFav(f) {
+    if (!isReplayCode(f.run)) { sound.sfx('warn'); game.rv.message = 'THAT RUN WAS NOT KEPT'; return; }
+    openChallenge(f.run, 'favs');
+    game.ch.autoWatch = true;
+    game.ch.skipTo = f.kind === 'level' ? f.level : 0;
+  }
+
+  // Out of time: the run ends here as if the last bot were lost, so its score
+  // counts (posted and on the tables), unlike quitting.
+  function resignRun() {
+    game.summaryResigned = true;
+    game.paused = false;
+    saveTurn();
+    sound.sfx('pauseOff');
+    game.summaryQuit = false;
+    game.state = 'over';
+    game.timer = game.run.rules >= 10 ? 0 : 1;
+    sound.song('over');
   }
 
   // The game is over: the run is saved, then players who made the table enter
   // their initials, best first (pre-filled with the remembered ones).
   function endGame(quit) {
     if (game.practice) { finishPractice('PRACTICE ENDED. TRY AGAIN?'); return; }
-    // quitters get nothing: no replay, no tables
-    if (quit) { game.record = null; game.lastReplay = null; toTitle(); return; }
+    // quitters get nothing: no replay, no tables (but the levels they favourited)
+    if (quit) { postFavs(null); postStats('quit'); game.record = null; game.lastReplay = null; toTitle(); return; }
     game.lastReplay = saveRun(quit);
     // Online, the table is the world's (or today's, on a daily run): anyone whose
     // score makes its top 10 enters initials, filled in with the remembered ones.
@@ -953,7 +1120,7 @@
   function postRun(rep) {
     if (!Online.on) return Promise.reject(new Error('offline'));
     if (rep.posted) return Promise.resolve(true);
-    return Online.submit({ id: rep.id, name: rep.name, score: rep.score, level: rep.level, code: rep.code, speeds: rep.speeds, replay: rep.frames, track: rep.track || '', target: rep.target || 0, mode: rep.mode || '', rules: rep.rules || 1 })
+    return Online.submit({ id: rep.id, name: rep.name, score: rep.score, level: rep.level, code: rep.code, speeds: rep.speeds, replay: rep.frames, track: rep.track || '', target: rep.target || 0, mode: rep.mode || '', rules: rep.rules || 1, weights: rep.weights || null })
       .then((ok) => {
         if (!ok) throw new Error('not stored');
         rep.posted = true;
@@ -973,6 +1140,8 @@
   function finishRun(entered) {
     const rep = game.lastReplay;
     game.post = null;
+    postFavs(rep);
+    postStats(game.summaryResigned ? 'resign' : 'over', rep);
     if (Online.on && rep && rep.score > 0) {
       sendRun(rep);
       const daily = rep.code.startsWith('DAILY-');
@@ -981,11 +1150,9 @@
     } else if (entered) { showScores(5, false, 'local'); afterGameScores(); }
     else toTitle();
   }
-  // Straight after a game: the tables show for a moment, with the next title tune
-  // starting under them and carrying on into the title; fire or Esc moves on.
+  // Straight after a game, the tables show for a moment; fire or Esc moves on.
   function afterGameScores() {
     game.scoresAfterGame = true;
-    playNextTune();
   }
 
   function updateEntry() {
@@ -1034,17 +1201,21 @@
     }
   }
 
-  function openReplays(restartMusic) {
+  function openReplays(mode) {
     game.state = 'replays';
     game.lv = null;
-    const rv = (game.rv = { rows: [], sel: 0, loading: Online.on, error: false });
-    if (Online.on) {
+    const rv = (game.rv = { rows: [], sel: 0, loading: Online.on, error: false, mode: mode === 'favs' ? 'favs' : 'recent', message: '' });
+    if (Online.on && rv.mode === 'favs') {
+      Online.favs(loadName(), 12).then(
+        (rows) => { rv.rows = rows || []; rv.loading = false; },
+        () => { rv.loading = false; rv.error = true; },
+      );
+    } else if (Online.on) {
       Online.recentRuns(12).then(
         (rows) => { rv.rows = rows || []; rv.loading = false; },
         () => { rv.loading = false; rv.error = true; },
       );
     }
-    if (restartMusic) sound.theme(game.tune);
   }
   // Lay out a row of actions, centred, two spaces apart; returns each one's columns.
   function layoutActions(items) {
@@ -1081,8 +1252,16 @@
     { key: 'I', name: 'TYPE A CODE', act: 'import', row: 23, always: true },
     { key: 'ESC', name: 'BACK', act: 'back', row: 23, always: true },
   ];
+  const FAV_ACTIONS = [
+    { key: 'FIRE', name: 'PLAY IT', act: 'play', row: 21 },
+    { key: 'W', name: 'WATCH', act: 'watchfav', row: 21 },
+    { key: 'F', name: 'RECENT RUNS', act: 'favs', row: 23, always: true },
+    { key: 'ESC', name: 'BACK', act: 'back', row: 23, always: true },
+  ];
+  const FAVS_ACTION = { key: 'F', name: 'FAVOURITES', act: 'favs', row: 23, always: true };
   function replayActions(rv) {
-    return WORLD_ACTIONS.filter((a) => a.always || rv.rows.length);
+    if (rv.mode === 'favs') return FAV_ACTIONS.filter((a) => a.always || rv.rows.length);
+    if (Online.on) return [...WORLD_ACTIONS.slice(0, 3), FAVS_ACTION, WORLD_ACTIONS[3]].filter((a) => a.always || rv.rows.length);
   }
 
   function updateReplays() {
@@ -1101,6 +1280,14 @@
     if (hit('ArrowDown')) { if (rv.sel < rows.length - 1) rv.sel++; else rv.onBack = true; sound.sfx('climb', 60); }
     const fire = hit('Space', 'Enter', 'PadStart', 'KeyZ', 'KeyX');
     const rep = rows[rv.sel];
+    if (action === 'favs' || hit('KeyF')) { sound.sfx('climb', 64); openReplays(rv.mode === 'favs' ? 'recent' : 'favs'); return; }
+    if (rv.mode === 'favs' && rep && !rv.onBack && (action === 'watchfav' || hit('KeyW'))) { watchFav(rep); return; }
+    if (rv.mode === 'favs' && rep && !rv.onBack && (action === 'play' || fire)) {
+      if (rep.kind === 'level') playFav(rep);
+      else if (isReplayCode(rep.run)) openChallenge(rep.run, 'favs');
+      else { sound.sfx('bolt'); beginRun(rep.code, [game.speed], null, '', rep.rules, null, rep.weights || null); }
+      return;
+    }
     if (action === 'back' || hit('Escape') || (fire && (rv.onBack || !rep))) { sound.sfx('back'); toTitle(true); }
     else if (action === 'import' || hit('KeyI')) {
       game.replayCode = { digits: Array(12).fill(' '), pos: 0, message: '' };
@@ -1145,19 +1332,18 @@
   // High scores: YOURS (this device), WORLD (all-time) and TODAY (the daily run).
   // With the world database on, only the world tables; this device's own table is
   // only for when it's off.
-  const BOARDS = () => (Online.on ? ['world', 'daily', 'endless-daily', 'endless'] : ['local']);
-  const BOARD_NAMES = { local: 'YOURS', world: 'WORLD', daily: 'DAILY', endless: 'TOP CLIMB', 'endless-daily': 'ENDLESS' };
+  const BOARDS = () => (Online.on ? ['world', 'daily', 'mine', 'endless-daily', 'endless'] : ['local']);
+  const BOARD_NAMES = { local: 'YOURS', mine: 'MINE', world: 'WORLD', daily: 'DAILY', endless: 'CLIMB', 'endless-daily': 'ENDLESS' };
   const boardFor = (tab) => ({ world: 'all', daily: 'daily', endless: 'endless', 'endless-daily': 'endless-daily' }[tab] || 'all');
   const endlessTab = (tab) => tab === 'endless' || tab === 'endless-daily';
   const isDailyTab = (tab) => tab === 'daily' || tab === 'endless-daily';
 
   // fromMenu: picked from the title menu, so it stays until left, and the music
   // carries on when going back.
-  function showScores(seconds, fromTitle, tab, fromMenu) {
+  function showScores(seconds, fromTitle, tab) {
     game.state = 'scores';
     game.timer = seconds;
     game.scoresFromTitle = fromTitle;
-    game.scoresFromMenu = !!fromMenu;
     game.scoresAfterGame = false;
     game.sb = { tab: tab || (Online.on ? 'world' : 'local'), sel: 0, rows: null, loading: false, error: false };
     // just made the table: start on the new entry
@@ -1173,17 +1359,14 @@
     const sb = game.sb;
     if (sb.tab === 'local') return;
     sb.rows = null; sb.loading = true; sb.error = false; sb.sel = 0;
-    Online.top(boardFor(sb.tab), Runs.dailyCode().slice(6), 10).then(
+    (sb.tab === 'mine' ? Online.mine(loadName(), 10) : Online.top(boardFor(sb.tab), Runs.dailyCode().slice(6), 10)).then(
       (rows) => { if (game.sb === sb) { sb.rows = rows || []; sb.loading = false; } },
       () => { if (game.sb === sb) { sb.loading = false; sb.error = true; } },
     );
   }
 
   function leaveScores() {
-    const fromTitle = game.scoresFromTitle || game.scoresFromMenu;
-    game.scoresFromMenu = false;
-    toTitle(fromTitle);
-    if (fromTitle) game.titleTime = TITLE_MAIN; // the robot is already up on the bar
+    toTitle(true);
   }
 
   function updateScores(dt) {
@@ -1196,7 +1379,7 @@
         game.timer = 5;
         return;
       }
-      if (((!game.post || game.post.status === 'sent') && game.timer <= 0) || hit('Escape', 'Space', 'Enter', 'PadStart', 'KeyZ', 'KeyX')) { game.scoresAfterGame = false; game.scoresFromMenu = true; leaveScores(); }
+      if (((!game.post || game.post.status === 'sent') && game.timer <= 0) || hit('Escape', 'Space', 'Enter', 'PadStart', 'KeyZ', 'KeyX')) { game.scoresAfterGame = false; leaveScores(); }
       return;
     }
     if (anyPressed) game.timer = Math.max(game.timer, 30); // someone's looking: don't rush them
@@ -1252,7 +1435,8 @@
   function leaveChallenge() {
     const back = game.ch && game.ch.back;
     game.ch = null;
-    if (back === 'replays') openReplays(false);
+    if (back === 'replays') openReplays();
+    else if (back === 'favs') openReplays('favs');
     else if (back) showScores(30, false, back);
     else toTitle(true);
   }
@@ -1261,6 +1445,7 @@
     if (hit('Escape')) { leaveChallenge(); return; }
     if (ch.status !== 'ready') { if (ch.status !== 'loading' && hit('Space', 'Enter', 'PadStart')) leaveChallenge(); return; }
     const run = ch.run;
+    if (ch.autoWatch) pressed.KeyW = true; // (a favourite: straight to watching)
     const row = clickRow();
     if (row === 15 && run.track) { ch.ghost = !ch.ghost; sound.sfx('climb', ch.ghost ? 67 : 60); delete pressed.Enter; }
     if (hit('ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'KeyG') && run.track) { ch.ghost = !ch.ghost; sound.sfx('climb', ch.ghost ? 67 : 60); }
@@ -1272,12 +1457,12 @@
     if (click && r >= 18 && r <= 20) { ch.sel = CHOICES[r - 18]; pressed.Enter = true; }
     const fire = hit('Space', 'Enter', 'PadStart', 'KeyZ', 'KeyX');
     if (fire && ch.sel === 'back') { sound.sfx('back'); leaveChallenge(); return; }
-    if (hit('KeyW') || (fire && ch.sel === 'watch')) { watchReplay({ code: run.code, speeds: run.speeds, frames: run.replay, name: run.name, score: run.score, level: run.level, target: run.target || 0, mode: run.mode || '', rules: run.rules || 1 }, null); return; }
+    if (hit('KeyW') || (fire && ch.sel === 'watch')) { watchReplay({ code: run.code, speeds: run.speeds, frames: run.replay, name: run.name, score: run.score, level: run.level, target: run.target || 0, mode: run.mode || '', rules: run.rules || 1, weights: run.weights || null, skipTo: ch.skipTo || 0 }, null); return; }
     if (fire) {
       const code = Runs.normaliseCode(run.code);
       if (!code) { sound.sfx('warn'); return; }
       sound.sfx('bolt');
-      beginRun(code, run.speeds, null, run.mode, run.rules || 1); // the rules that run was played under
+      beginRun(code, run.speeds, null, run.mode, run.rules || 1, null, run.weights || null); // the rules (and weights) that run was played under
       game.ghost = game.startGhost = ch.ghost ? makeGhost(run.track, run.score, run.name) : null;
       game.ch = null;
     }
@@ -1340,9 +1525,6 @@
     fetchWorldBest();
     game.state = 'title';
     game.lv = null;
-    game.titleTime = keepMusic ? TITLE_MAIN : 0; // with the tune already playing, the robot is already up
-    game.titleBot = null;
-    game.titleSwapAt = undefined;
     game.titleIdle = 0;
     const saved = loadMenu();
     game.menu = { step: 'mode', value: 1, players: saved.players, cur: 0, speeds: saved.speeds.slice(), run: null };
@@ -1363,11 +1545,73 @@
 
   // Back to the power-on screen, as if the machine had been switched off and on:
   // a moment of black, then the blue screen and LOAD"*",8,1 again.
-  const PRACTICE_NAMES = { bridge: 'BRIDGE SHIFT', lifts: 'TRANSFER SHIFT', stones: 'UNDER COVER', offset: 'OFFSET TOWERS' };
+  const PRACTICE_NAMES = { bridge: 'BRIDGE SHIFT', lifts: 'TRANSFER SHIFT', stones: 'UNDER COVER', offset: 'OFFSET TOWERS', swings: 'SWINGING ROPES',
+    slopes: 'TILTED FLOORS', mountain: 'MOUNTAIN', picture: 'PICTURES', tower: 'PAGODA', scaffold: 'SCAFFOLD', floaters: 'FLOATING ISLES', stair: 'GIANT STAIRS' };
   const PRACTICE_ROWS = [6, 8, 10, 12, 14, 17, 19, 21];
   const SEED_CHARS = ' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-';
 
   const NOTES = [
+    { title: 'RULES 16', lines: [
+      'NEW LEVELS: SLOPES, MOUNTAINS,',
+      'PAGODAS, SCAFFOLDS, FLOATING ISLES,',
+      'GIANT STAIRS AND PICTURES.',
+      'HILLS AND DIPS IN THE OLD FLOORS.',
+      'BOLTS SPREAD OUT: NO MORE CLUSTERS.',
+      'DENSE LEVELS GET MORE: UP TO 20.',
+      'A NEW BOLT STORE: VISIT THE SHOP!',
+      'LEVEL CLEAR: THUMBS UP OR DOWN.',
+    ] },
+    { title: 'RULES 15', lines: [
+      'BULLETS AND BOULDERS KEEP RAMPING.',
+      'WALLS OR TUNNELS: WATCH THE EDGES.',
+      'BRIDGE PUZZLES: SEVERAL SWITCHES.',
+      'NEW: LAVA PITS, LIVE GIRDERS, GAS,',
+      'HANDS, DRONES, TURRETS, MAGNETS.',
+      'BEAT PAR OR BOLT STEALERS COME.',
+      'ONE OF EACH UPGRADE ON A BOT; SPARES',
+      'WAIT IN THE BOT BAY. ROTOR: 3 GLIDES.',
+      'F: FAVOURITE A LEVEL OR A RUN.',
+      'PAUSE: END RUN AND SCORE IT.',
+    ] },
+    { title: 'RULES 14', lines: [
+      'EVERY RUN SHUFFLES THE STYLES.',
+      'BRIDGES, LIFTS, SHELTERS AND',
+      'SWITCHBACKS ARE NEW EVERY TIME.',
+      'NO TWO RUNS CLIMB ALIKE!',
+      'A SHIELD STOPS ANY HAZARD.',
+      'UPGRADES ARE LOST WITH THE BOT.',
+      'A SALVAGED LIFE GIVES 30 BOLTS.',
+    ] },
+    { title: 'RULES 13', lines: [
+      'SWINGING ROPES SPAN WIDE GAPS.',
+      'JUMP INTO A ROPE TO GRAB IT.',
+      'PRESS JUMP TO LET GO AND FLY.',
+      'TIME IT WITH THE SWING!',
+    ] },
+    { title: 'RULES 12', lines: [
+      'LIFTS DOCK AT PLATFORM LANDINGS.',
+      'WATCH FOR THE FALL WARNING!',
+      'LONG FALLS TUMBLE BEFORE IMPACT.',
+      'SEE BOTH BOTS DURING REPAIRS.',
+    ] },
+    { title: 'RULES 11', lines: [
+      'CROUCH AND PRESS JUMP TO CALL.',
+      'PICK REPAIR OR CANCEL IN THE CALL.',
+      'ONLY FALL TUMBLES CAN BE CAUGHT.',
+      'MORE ROOM AROUND CRAWLER PATROLS.',
+    ] },
+    { title: 'RULES 10', lines: [
+      'FEWER BULLETS CAN SHARE A SCREEN.',
+      'BULLETS FLASH BEFORE THEY FIRE.',
+      'LONGER BREAKS BETWEEN BULLETS.',
+      'HOLD UP TO CATCH A LADDER OR ROPE.',
+      'HARD LANDINGS CAN BEND YOUR LEGS.',
+      'HOLD UP ON SOLID GROUND TO REPAIR.',
+      'REPAIR COSTS 10 BOLTS.',
+      '30 BANKED BOLTS BUILD AN EXTRA LIFE.',
+      'UPGRADES AFTER EACH BONUS STAGE.',
+      'LIVES CAN BE SALVAGED AT THE STORE.',
+    ] },
     { title: 'RULES 9', lines: [
       'BOULDERS BOUNCE ON THE GIRDERS.',
       'PRACTICE AND NOTES USE THE C64 MENUS.',
@@ -1403,6 +1647,7 @@
   }
 
   function finishPractice(message) {
+    if (game.practice && game.practice.fav) { game.practice = null; game.paused = false; toTitle(); openReplays('favs'); return; }
     game.practice = null;
     game.paused = false;
     toTitle();
@@ -1505,16 +1750,20 @@
 
   function updatePatchNotes() {
     const n = game.notes, row = clickRow();
-    if (hit('Escape') || row === 22) { game.state = n.back; return; }
+    const back = () => {
+      if (n.back !== 'title') sound.stop();
+      game.state = n.back;
+    };
+    if (hit('Escape') || row === 22) { back(); return; }
     const delta = Number(hit('ArrowRight')) - Number(hit('ArrowLeft'));
     const vertical = Number(hit('ArrowDown')) - Number(hit('ArrowUp'));
     n.sel = (n.sel + vertical + 3) % 3;
     const fire = !click && input.start();
     if (row === 20 || (fire && n.sel === 1)) {
-      window.open('https://github.com/wiegerthefarmer/jumpman-infinate/issues', '_blank', 'noopener,noreferrer');
+      window.open('https://github.com/wiegerthefarmer/botman-infinate/issues', '_blank', 'noopener,noreferrer');
       return;
     }
-    if (fire && n.sel === 2) { game.state = n.back; return; }
+    if (fire && n.sel === 2) { back(); return; }
     const pageStep = delta || (row === 18 ? (click.x < SCREEN_W / 2 ? -1 : 1) : fire ? 1 : 0);
     if (pageStep) n.page = (n.page + pageStep + NOTES.length) % NOTES.length;
   }
@@ -1595,7 +1844,7 @@
   function menuGoBack(m) {
     m.step = m.lava && m.step === 'speed' ? 'play' : menuBack[m.step] || 'mode';
     if (m.step === 'play' || m.step === 'mode') m.run = null;
-    m.value = 1; m.onBack = false;
+    m.value = m.step === 'which' ? 2 : 1; m.onBack = false;
     sound.sfx('back');
   }
 
@@ -1624,8 +1873,8 @@
       sound.sfx('bolt');
       if (m.step === 'mode') {
         if (pick === 1) { m.step = 'play'; m.value = m.lava ? 2 : 1; }
-        if (pick === 2) openReplays(false);
-        if (pick === 3) showScores(Infinity, false, Online.on ? 'world' : 'local', true);
+        if (pick === 2) openReplays();
+        if (pick === 3) showScores(Infinity, false, Online.on ? 'world' : 'local');
         if (pick === 4) openPractice();
         if (pick === 5) openPatchNotes('title');
         return;
@@ -1633,7 +1882,7 @@
       // endless is always today's tower: the same climb for everyone, one table a day
       if (m.step === 'play') {
         m.lava = pick === 2;
-        if (m.lava) { m.run = Runs.dailyCode(); afterRunPicked(m); } else { m.step = 'which'; m.value = 1; }
+        if (m.lava) { m.run = Runs.dailyCode(); afterRunPicked(m); } else { m.step = 'which'; m.value = 2; }
         return;
       }
       // which run: then the speed
@@ -1676,6 +1925,15 @@
     get ladders() { return game.lifts && game.lifts.length ? game.lv.ladders.concat(game.lifts) : game.lv.ladders; },
     get speed() { return game.speed; },
     get rules() { return game.run ? game.run.rules : Level.RULES; },
+    get bonus() { return !!game.bonusStage; },
+    get jumpBoots() { return game.upgrades?.boots || 0; },
+    // rules 15: a rotor is so many glides, all at the first level's speed
+    get rotorLevel() { return game.run?.rules >= 15 ? (game.upgrades?.rotor > 0 ? 1 : 0) : game.upgrades?.rotor || 0; },
+    // rules 15: a walled level's edges stop the robot (otherwise they wrap round)
+    get walls() { return !!(game.lv && game.lv.walls && !game.endless); },
+    get swings() { return game.swings && game.swings.length ? game.swings : null; },
+    get swingClock() { return game.swingClock || 0; },
+    get swingRate() { return 4 / game.speed; },
     // rules 6: hell's rising ground can be stood on (only its hands kill)
     get ground() { return walkableHell() ? Math.round(game.endless.lavaY) : undefined; },
   };
@@ -1695,6 +1953,41 @@
     if (Player.kill(player, 'shot')) startDying();
   }
 
+  // Rules 14: a shield charge stops any hazard (bullets, crawlers, stones), and
+  // the robot then has a moment, flickering, to get clear. `spent` takes away
+  // what hit it. (Before rules 14 only bullets met the shield.)
+  const SHIELD_GRACE = 1.5;
+  function hazardHit(spent, kind = 'hazard') {
+    game.hitBy = kind; // (for the stats: what got the robot)
+    if (game.run.rules < 14) { die(); return; }
+    if (game.state !== 'play' || game.shieldGrace > 0) return;
+    if (game.upgrades?.shields > 0 && Player.alive(player)) {
+      game.upgrades.shields--;
+      game.shieldGrace = SHIELD_GRACE;
+      sound.sfx('power');
+      burst(player.x, player.y - 6, [K.LBLUE, K.CYAN, K.WHITE], 10);
+      if (spent) spent();
+      return;
+    }
+    die();
+  }
+
+  // Rules 14: upgrades are fitted to the bot, so they go with it when it's lost.
+  // Rules 15: spares bought at the store wait in the Bot Bay, and the next bot
+  // goes up wearing one of each there is (a shield, boots, a rotor's 3 glides).
+  const ROTOR_GLIDES = 3, MAX_SPARE = 3;
+  function loseKit() {
+    if (game.run.rules < 14 || !game.upgrades) return;
+    Object.assign(game.upgrades, { shields: 0, boots: 0, rotor: 0 });
+    if (game.run.rules >= 15) fitSpares();
+  }
+  function fitSpares() {
+    const u = game.upgrades, spare = u.spare || (u.spare = { shields: 0, boots: 0, rotors: 0 });
+    if (!u.shields && spare.shields > 0) { spare.shields--; u.shields = 1; }
+    if (!u.boots && spare.boots > 0) { spare.boots--; u.boots = 1; }
+    if (!u.rotor && spare.rotors > 0) { spare.rotors--; u.rotor = ROTOR_GLIDES; }
+  }
+
   // Taken by the endless hazard: every life gone, and a death of its own for each
   // hazard (drawn by drawHazardDeath), the view closing in on it.
   function hazardDeath(e) {
@@ -1709,11 +2002,25 @@
   }
 
   function startDying() {
+    noteDeath(game.hazardDeath ? game.hazardDeath.kind : player.tumbleCause === 'fall' ? 'fall' : game.hitBy || 'hit');
+    game.hitBy = null;
     game.state = 'dying';
+    game.deathAt = game.time; // (the Bot Bay sends the next bot up from here)
     game.timer = 30; // safety net; normally the death animation ends it
     sound.sfx('boing');
     // the last life: the view closes in on the robot as it goes (it's a big deal)
     game.zoom = game.lives <= 0 && !game.bonusStage && !(game.replay && game.replay.resume) ? { t: 0 } : null;
+  }
+
+  // Down a ladder: one glide from high at the top of the ladder to low at the bottom.
+  // Each step restarts it at the pitch for that height, sliding on toward the next
+  // step's pitch, so a steady descent sounds continuous and stops when the robot does.
+  const LADDER_HI = 0x2c00, LADDER_LO = 0x0c00;
+  function ladderSlide() {
+    const l = player.ladder, top = l.top * TILE, span = Math.max(TILE, l.bottom * TILE - top);
+    const perPx = (LADDER_HI - LADDER_LO) / span;
+    const freq = LADDER_HI - (player.y - top) * perPx;
+    sound.sfx('ladderSlide', undefined, { freq, fslide: -perPx * Player.CLIMB_Y / game.speed, len: game.speed + 1 });
   }
 
   // The plummet's whistle: its pitch starts from the robot's height and falls as it does.
@@ -1755,8 +2062,10 @@
   }
 
   function updatePlayer(inp) {
+    game.fallForecast = null;
     for (const e of Player.update(player, inp, env)) {
       if (e === 'step') { if (++player.stepCount % 2 === 0) sound.sfx('step'); }
+      else if (e === 'climb' && player.climbDown && player.ladder && !player.ladder.lift) ladderSlide();
       else if (e === 'climb') { player.climbNote ^= 1; sound.sfx('climb', player.climbNote ? 67 : 72); }
       else if (e === 'jump') sound.sfx('jump');
       else if (e === 'land' || e === 'crouch') sound.sfx('land');
@@ -1767,6 +2076,11 @@
         const frames = l ? ((l.bottom * TILE - player.y) / Player.FALL_Y) * halfStep : 30;
         sound.sfx('slide', undefined, { len: Math.max(8, frames) });
       }
+      else if (e === 'injured') { game.shake = 0.25; sound.sfx('clang'); }
+      else if (e === 'rescued') {
+        game.state = 'play'; game.zoom = null;
+        sound.silence(); sound.sfx('land');
+      }
       else if (e === 'died' && game.state === 'play') startDying();
       else if (e === 'dazed') sound.song('death');
       else if (e === 'bounce') { sound.sfx('boing'); sound.sfx('crash'); sound.sfx('clang'); game.shake = 0.25; }
@@ -1774,6 +2088,20 @@
       else if (e === 'clank') sound.sfx('clank');
       else if (e === 'power') sound.sfx('power');
       else if (e === 'done') game.timer = MARCH_TAIL; // the march finishes before anything else happens
+    }
+    // rules 15: a glide is used up when it ends (let go of jump, or landed)
+    if (game.run.rules >= 15 && game.upgrades) {
+      if (player.rotor) game.gliding = true;
+      else if (game.gliding) {
+        game.gliding = false;
+        game.upgrades.rotor = Math.max(0, game.upgrades.rotor - 1);
+        if (!game.upgrades.rotor) sound.sfx('warn'); // folded away for good
+      }
+    }
+    // rules 12: will this fall or jump end in a hard landing or a tumble? (drawn as a "!")
+    if (game.run.rules >= 12 && game.state === 'play') {
+      const f = Player.forecast(player, env);
+      game.fallForecast = f === 'injured' || f === 'tumble' ? f : null;
     }
   }
 
@@ -1783,21 +2111,36 @@
     return Math.abs(x - player.x) < hw + PW / 2 - 1 && Math.abs(y - (player.y - h / 2)) < hh + h / 2 - 1;
   }
 
-  // Extra lives: one for every EXTRA_LIFE points, and one for clearing every fifth level.
-  const EXTRA_LIFE = 3000, LEVEL_LIFE = 5, MAX_LIVES = 6;
+  // Rules 10 rewards collected bolts. Older runs keep the score threshold.
+  const LIFE_POINTS = 3000, LIFE_BOLTS = 30, LEVEL_LIFE = 5, MAX_LIVES = 6;
+  const BOT_POINTS = 1000; // rules 12: a bot built with the Bot Bay full
   function giveLife() {
     if (game.lives >= MAX_LIVES) return;
     game.lives += 1;
     game.lifeFlash = 3; // EXTRA LIFE! in the HUD, and nothing more
     sound.sfx('oneup'); // a soft little rising chime
   }
+  // Rules 13: whenever the bank holds a whole bot's worth of bolts outside a pickup
+  // (after salvaging a life at the store), the bot is finished and shipped at once,
+  // with the same factory animation: a life if there's room, otherwise points.
+  function settleBank() {
+    while (game.crewBolts >= LIFE_BOLTS) {
+      game.crewBolts -= LIFE_BOLTS;
+      const built = game.lives < MAX_LIVES ? 'life' : 'points';
+      if (built === 'life') giveLife();
+      else { game.pointsFlash = 3; addScore(BOT_POINTS); sound.sfx('oneup'); }
+      // as if its last part had just reached the press
+      game.crewTransfers.push({ time: game.time - 1.3, built });
+    }
+  }
+
   // The score to beat on this run code: fixed when the run began (from the record,
   // or the replay being watched), 0 when there was none.
   const runTarget = () => (game.record ? game.record.target || 0 : game.replay ? game.replay.rep.target || 0 : 0);
   function addScore(n) {
-    const before = Math.floor(game.score / EXTRA_LIFE);
+    const before = Math.floor(game.score / LIFE_POINTS);
     game.score += n;
-    if (Math.floor(game.score / EXTRA_LIFE) > before) giveLife();
+    if (game.run.rules < 10 && Math.floor(game.score / LIFE_POINTS) > before) giveLife();
     // passing the best score anyone has posted on this run code: a celebration and a free life
     const target = runTarget();
     if (target > 0 && !game.beatTarget && game.score > target) {
@@ -1824,9 +2167,21 @@
       if (!near) continue;
       b.got = true;
       game.crewBolts++;
-      game.crewTransfers = game.crewTransfers.filter((time) => game.time - time < 3.25);
-      game.crewTransfers.push(game.time);
-      addScore(100);
+      let built = null;
+      if (game.run.rules >= 10 && game.crewBolts >= LIFE_BOLTS && game.lives < MAX_LIVES) {
+        game.crewBolts -= LIFE_BOLTS;
+        giveLife();
+        built = 'life';
+      } else if (game.run.rules >= 12 && game.crewBolts >= LIFE_BOLTS) {
+        // the Bot Bay is full: the finished bot is cashed in for points instead
+        game.crewBolts -= LIFE_BOLTS;
+        game.pointsFlash = 3;
+        built = 'points';
+      }
+      game.crewTransfers = game.crewTransfers.filter((t) => game.time - t.time < 3.25);
+      game.crewTransfers.push({ time: game.time, built });
+      addScore(100 + (built === 'points' ? BOT_POINTS : 0));
+      if (built === 'points') sound.sfx('oneup');
       sound.sfx('bolt');
       // the last bolt of a level: a twinkle on top
       if (!game.endless && game.bolts.every((x) => x.got)) sound.sfx('lastBolt');
@@ -1836,8 +2191,9 @@
   }
 
   function levelCleared() {
+    noteClear();
     game.state = 'clear';
-    game.timer = 2.6;
+    game.timer = game.run.rules >= 15 ? 3.6 : 2.6; // (rules 15: a moment longer, to favourite it)
     game.clearClock = 0;
     game.bonus = 500 + game.level * 100;
     addScore(game.bonus);
@@ -1865,18 +2221,25 @@
     }
     if (!game.endless && game.bolts.every((b) => b.got)) { levelCleared(); return; }
 
+    // Swinging ropes keep time with the game speed (one swing takes longer when slow).
+    if (game.swings && game.swings.length) {
+      game.swingClock += 4 / game.speed;
+      for (const sw of game.swings) Player.moveSwing(sw, game.swingClock);
+    }
     // Lifts move 2px a step and turn at the ends, carrying anyone climbing them.
     if (++game.liftClock >= game.speed) {
       game.liftClock = 0;
       for (const lift of game.lifts) Player.moveLift(lift, player, TILE);
     }
 
+    if (game.shieldGrace > 0) game.shieldGrace = Math.max(0, game.shieldGrace - dt);
     for (const c of game.crawlers) {
       c.x += c.dir * c.speed * pace() * dt;
       if (c.x < c.minX) { c.x = c.minX; c.dir = 1; }
       if (c.x > c.maxX) { c.x = c.maxX; c.dir = -1; }
-      if (overlapsPlayer(c.x, c.row * TILE - 3, 5, 2)) die();
+      if (overlapsPlayer(c.x, c.row * TILE - 3, 5, 2)) hazardHit(null, 'crawler');
     }
+    if (game.threats) updateThreats(dt);
 
     // Sparks: a warning arrow flashes where one will enter, then it drifts straight
     // across. The moment it and the player line up (it crosses the player's row or
@@ -1884,10 +2247,13 @@
     // for a moment, then fires along that line at the player, fast. The aim always
     // leaves time to react: shots along a row fly at leg height, so a jump clears
     // them, and shots down a column miss once the player steps aside.
+    const gentlerBullets = game.run.rules >= 10;
+    const sparkPace = gentlerBullets ? Math.min(pace(), 1.5) : pace();
+    const shotSpeed = lv.sparkSpeed * sparkPace * 1.5;
     game.graceTimer -= dt;
     game.sparkTimer -= dt;
     if (game.sparkTimer <= 0 && game.graceTimer <= 0 && game.sparks.length + game.warnings.length < lv.maxSparks) {
-      game.sparkTimer = lv.sparkInterval / pace();
+      game.sparkTimer = gentlerBullets ? Math.max(game.run.rules >= 15 ? 1.5 : 4, lv.sparkInterval / sparkPace) : lv.sparkInterval / sparkPace;
       const fromTop = game.rng() < 0.25;
       let side = game.rng() < 0.5 ? -1 : 1;
       // (one random number for the place, as rules 1 drew it, so old replays match)
@@ -1912,7 +2278,7 @@
       w.t -= dt;
       if (w.t > 0) continue;
       if (w.stone) { game.stones.push({ x: w.x, y: 14, mode: 'fall', v: lv.stoneSpeed * pace(), spin: 0 }); sound.sfx('clank'); continue; }
-      const v = lv.sparkSpeed * pace();
+      const v = lv.sparkSpeed * sparkPace;
       game.sparks.push(w.side
         ? { x: w.side < 0 ? -4 : SCREEN_W + 4, y: w.y, vx: -w.side * v, vy: 0, mode: 'drift' }
         : { x: w.x, y: 16, vx: 0, vy: v, mode: 'drift' });
@@ -1932,14 +2298,12 @@
         s.lastDx = dx; s.lastDy = dy;
         const row = Math.abs(dy) <= SPARK_ROW || crossedRow, col = Math.abs(dx) <= SPARK_COL || crossedCol;
         if (row || col) {
-          // lined up: it fires at once, with a bang, at full speed, along the row (at
-          // leg height, so a jump clears it) or down the column. It only fires from
-          // far enough away to leave time to react (a moment plus a few of the
-          // player's steps); closer than that it carries on as it was.
-          const v = lv.sparkSpeed * pace() * 1.5;
+          // Shots travel at leg height along a row or down a column.
+          // Rules 10 always telegraphs the shot, even from across the room.
+          const v = shotSpeed;
           const dist = row ? Math.abs(px - s.x) - SPARK_COL : Math.abs(py - s.y) - SPARK_ROW;
           // (rules 1: too close, it just drifts on)
-          if (!v2 && dist < v * fairTime()) { s.x += s.vx * dt; s.y += s.vy * dt; if (overlapsPlayer(s.x, s.y, 2, 2)) die(); continue; }
+          if (!v2 && dist < v * fairTime()) { s.x += s.vx * dt; s.y += s.vy * dt; if (overlapsPlayer(s.x, s.y, 2, 2)) hazardHit(() => { s.spent = true; }, 'bullet'); continue; }
           s.axis = row ? 'row' : 'col';
           if (row) s.y = player.y - SPARK_LEGS; else s.x = px;
           s.vx = 0; s.vy = 0;
@@ -1947,20 +2311,62 @@
           // enough to react, then fires along that line; a robot that keeps
           // walking is out of it by then
           const wait = (v * fairTime() - dist) / v;
-          if (wait > 0) { s.mode = 'aim'; s.aimT = wait + 0.1; sound.sfx('clank'); continue; }
+          if (gentlerBullets || wait > 0) {
+            s.mode = 'aim';
+            s.aimT = Math.max(gentlerBullets ? 0.2 : 0, wait) + 0.1;
+            sound.sfx('clank');
+            continue;
+          }
           fireSpark(s, v);
         }
       }
       if (s.mode === 'aim') {
         s.aimT -= dt; s.flash = 0.1;
-        if (s.aimT <= 0) fireSpark(s, lv.sparkSpeed * pace() * 1.5);
+        if (s.aimT <= 0) fireSpark(s, shotSpeed);
       }
       if (s.flash) s.flash = Math.max(0, s.flash - dt);
       s.x += s.vx * dt; s.y += s.vy * dt;
-      if (overlapsPlayer(s.x, s.y, 2, 2)) die();
+      if (overlapsPlayer(s.x, s.y, 2, 2)) {
+        if (game.run.rules >= 14) hazardHit(() => { s.spent = true; }, 'bullet');
+        else if (game.upgrades?.shields > 0) {
+          game.upgrades.shields--;
+          s.spent = true;
+          sound.sfx('power');
+          burst(s.x, s.y, [K.CYAN, K.WHITE], 8);
+        } else { game.hitBy = 'bullet'; die(); }
+      }
     }
-    game.sparks = game.sparks.filter((s) => s.x > -20 && s.x < SCREEN_W + 20 && s.y > 0 && s.y < SCREEN_H + 20);
+    game.sparks = game.sparks.filter((s) => !s.spent && s.x > -20 && s.x < SCREEN_W + 20 && s.y > 0 && s.y < SCREEN_H + 20);
   }
+
+  // Rules 15 hazards and enemies (src/threats.js).
+  function updateThreats(dt) {
+    const T = game.threats;
+    const standing = (row) => Player.alive(player) && ['stand', 'walk', 'crouch'].includes(player.state) && player.y === row * TILE;
+    Threats.update(T, {
+      dt, pace: pace(), player, standing, alive: Player.alive(player) && game.state === 'play',
+      overlaps: overlapsPlayer, hit: (spent, kind) => hazardHit(spent, kind),
+      bolts: game.bolts, effects: game.lv.effects || [], W: SCREEN_W,
+      sfx: (n) => sound.sfx(n),
+      steal: (i) => {
+        const b = game.bolts[i];
+        b.got = true; b.stolen = true;
+        burst(b.x * TILE + 4, b.row * TILE + 4, [K.PURPLE, K.LGREY], 8);
+        sound.sfx('crumble');
+      },
+    });
+    // a magnet's pull, a pixel at a time; the robot falls if it's pulled off an edge
+    game.magnetAcc = (game.magnetAcc || 0) + T.pull;
+    while (Math.abs(game.magnetAcc) >= 1) {
+      const d = Math.sign(game.magnetAcc);
+      game.magnetAcc -= d;
+      const x = player.x + d;
+      if (env.walls ? x < WALL_PX + PW / 2 || x > SCREEN_W - WALL_PX - PW / 2 : false) { game.magnetAcc = 0; break; }
+      player.x = (x + SCREEN_W) % SCREEN_W;
+    }
+    if (!T.pull) game.magnetAcc = 0;
+  }
+  const WALL_PX = 3; // (player.js keeps the robot this far in from a wall)
 
   // Falling stones (a rules-3 style, in place of bullets): one drops from the top
   // (after a warning arrow) somewhere away from the robot, falls onto a girder,
@@ -1993,9 +2399,9 @@
         st.spin += Math.abs(st.vx) * dt;
         if (!solidAt(col(st.x), st.y / TILE)) st.mode = 'fall'; // off the end: down to the next one
       }
-      if (overlapsPlayer(st.x, st.y - 3, 3, 3)) die();
+      if (overlapsPlayer(st.x, st.y - 3, 3, 3)) hazardHit(() => { st.spent = true; }, 'boulder');
     }
-    game.stones = game.stones.filter((st) => st.x > -8 && st.x < SCREEN_W + 8 && st.y < SCREEN_H + 8);
+    game.stones = game.stones.filter((st) => !st.spent && st.x > -8 && st.x < SCREEN_W + 8 && st.y < SCREEN_H + 8);
   }
 
   // A spark lets fly along its line (row or column) towards where the robot is.
@@ -2023,10 +2429,276 @@
     }
   }
 
+  const REPLAY_RATES = [1, 2, 4];
+  const watchingReplay = () => !!(game.replay && !game.replay.resume);
+  const replayRate = () => watchingReplay() ? (input.fire() ? 4 : REPLAY_RATES[game.replay.rate]) : 1;
+
+  function updateReplayControls() {
+    const replay = game.replay, row = clickRow();
+    const overlayClick = replay.paused && click && click.x >= 56 && click.x <= SCREEN_W - 56;
+    if (hit('Escape', 'KeyQ') || (overlayClick && row === 17)) { endReplay(); return true; }
+
+    const move = Number(hit('ArrowRight', 'KeyD')) - Number(hit('ArrowLeft', 'KeyA'));
+    const hudSpeed = row === 1 && click.x >= 104 && click.x < 176;
+    const hudPause = row === 1 && click.x >= 192 && click.x < 256;
+    if (move) replay.rate = Math.max(0, Math.min(REPLAY_RATES.length - 1, replay.rate + move));
+    else if (hudSpeed || (overlayClick && row === 13)) replay.rate = (replay.rate + 1) % REPLAY_RATES.length;
+
+    if (hudPause || hit('KeyP', 'PadStart') || (replay.paused && ((!click && input.start()) || (overlayClick && row === 15)))) {
+      replay.paused = !replay.paused;
+      sound.setPaused(replay.paused);
+      return true;
+    }
+    if (replay.paused && hit('KeyM')) sound.toggleMute();
+    return replay.paused;
+  }
+
+  const REPAIR_COST = 10;
+  const REPAIR_HOLD = 60;
+  const REPAIR_COMPLETE = 78;
+  const REPAIR_FRAMES = REPAIR_COMPLETE + 18;
+  const REPAIR_FRAMES_V12 = REPAIR_COMPLETE + 48; // long enough to see the tech's thumbs-up
+  const BOLT_STORE_FRAMES = 174;
+  const BOLT_STORE_CONFIRM = 84;
+  const BOLT_STORE_ZOOM = 16;
+  const REPAIR_CHOICE_ROW = 22;
+  const CANCEL_REPAIR_ROW = 24;
+
+  function canCallForRepair() {
+    if (game.run.rules >= 11) {
+      return player.damagedLegs && ['stand', 'crouch'].includes(player.state) &&
+        Player.supported(env, player.x, player.y) && !Player.ladderFor(env, player.x, player.y, 1);
+    }
+    return player.damagedLegs &&
+      player.state === 'stand' && Player.supported(env, player.x, player.y) &&
+      !Player.ladderFor(env, player.x, player.y, -1);
+  }
+
+  function callForRepair(inp) {
+    const crouchCall = game.run.rules >= 11;
+    if (!(crouchCall ? inp.down : inp.up)) game.repairNeedsRelease = false;
+    if (game.repairNeedsRelease || !canCallForRepair() || inp.left || inp.right ||
+        (crouchCall ? !inp.down || inp.up || !inp.firePressed || player.state !== 'crouch'
+          : !inp.up || inp.down || inp.fire)) {
+      game.repairHold = 0;
+      return false;
+    }
+    if (!crouchCall && ++game.repairHold < REPAIR_HOLD) return false;
+    const shortOnBolts = game.crewBolts < REPAIR_COST;
+    game.repairHold = 0;
+    game.repairNeedsRelease = true;
+    game.repair = { frame: 0, stage: 'store', shortOnBolts, cancelSelected: shortOnBolts };
+    sound.sfx(shortOnBolts ? 'warn' : 'clank');
+    return true;
+  }
+
+  function closeRepairCall(repair) {
+    repair.stage = 'storeExit';
+    repair.frame = Math.min(repair.frame, BOLT_STORE_ZOOM);
+  }
+
+  function startRepairInstall(repair) {
+    repair.stage = 'install';
+    repair.frame = 0;
+    game.crewBolts -= REPAIR_COST;
+    sound.sfx('clank');
+  }
+
+  function repairMenuInput() {
+    if (game.replay) return recordedInput();
+    const row = clickRow();
+    let inp;
+    if (hit('Escape') || row === CANCEL_REPAIR_ROW) inp = { tapX: -1 };
+    else if (row === REPAIR_CHOICE_ROW) inp = { tapX: 1 };
+    else inp = { tapY: input.tapY(), firePressed: input.start() || input.firePressed() };
+    if (game.record) game.record.frames.push(Runs.encodeInput(inp));
+    return inp;
+  }
+
+  function updateRepair() {
+    const repair = game.repair;
+    if (repair.stage === 'store') {
+      const menu = game.run.rules >= 11;
+      const inp = menu ? repairMenuInput() : recordedInput();
+      if (game.record?.track) game.record.track.push(ghostSample());
+      if (!menu && !inp.up) { closeRepairCall(repair); return; }
+      const frame = ++repair.frame;
+      if (frame === 22 || frame === 40 || frame === 56) sound.sfx('climb', frame === 40 ? 54 : 61);
+      if (menu) {
+        if (inp.tapY && !repair.shortOnBolts) {
+          repair.cancelSelected = inp.tapY > 0;
+          sound.sfx('climb', 65);
+        }
+        if (inp.tapX < 0 || (inp.firePressed && repair.cancelSelected)) closeRepairCall(repair);
+        else if ((inp.tapX > 0 || inp.firePressed) && !repair.shortOnBolts) startRepairInstall(repair);
+      } else if (repair.shortOnBolts && frame >= BOLT_STORE_FRAMES) closeRepairCall(repair);
+      else if (!repair.shortOnBolts && frame >= BOLT_STORE_CONFIRM) startRepairInstall(repair);
+      return;
+    }
+    if (repair.stage === 'storeExit') {
+      if (--repair.frame <= 0) game.repair = null;
+      return;
+    }
+
+    const frame = ++repair.frame;
+    if (frame === 42 || frame === 54) sound.sfx('clank');
+    if (frame === 64) sound.sfx('power');
+    if (frame === REPAIR_COMPLETE) {
+      player.damagedLegs = false;
+      player.limpStep = 0;
+    }
+    if (frame >= (game.run.rules >= 12 ? REPAIR_FRAMES_V12 : REPAIR_FRAMES)) game.repair = null;
+  }
+
+  const SHIELD_COST = 12;
+  const BOOTS_COST = 18;
+  const MAX_BOOTS = 3;
+  const ROTOR_COST = 18;
+  const MAX_ROTOR = 3;
+  const LIFE_SALVAGE = 20;
+  // Rules 14: a whole bot's worth of parts (it cost 30 to build).
+  const lifeSalvage = () => (game.run.rules >= 14 ? LIFE_BOTS_SALVAGE : LIFE_SALVAGE);
+  const LIFE_BOTS_SALVAGE = 30;
+  const STORE_CHOICES = ['up', 'right', 'down', 'left', 'fire'];
+
+  function openUpgradeStore(nextLevel, damagedLegs) {
+    game.shop = { nextLevel, damagedLegs, choice: 0, message: '', frame: 0, talkAt: 0, fit: null, moved: false };
+    game.state = 'upgradeStore';
+    sound.song('shop');
+  }
+
+  function updateUpgradeStore() {
+    const shop = game.shop;
+    let inp;
+    shop.frame++;
+    if (shop.fit && shop.frame - shop.fit.at === Math.round(window.Shop.FIT / 3)) sound.sfx('clank');
+    if (shop.fit && shop.frame - shop.fit.at === Math.round(window.Shop.FIT / 2)) sound.sfx('spark');
+    if (game.replay) inp = recordedInput();
+    else {
+      // A tap on a card picks it; a second tap buys it. (Recorded as a
+      // direction bit, with Fire for a purchase.) Left and right step along the
+      // cards like up and down, and are recorded as up and down.
+      const card = click ? window.Shop.cardAt(click.x, click.y, STORE_CHOICES.length) : -1;
+      const step = Math.sign(input.tapY() + input.tapX());
+      inp = card >= 0 ? { [STORE_CHOICES[card]]: true, firePressed: card === shop.choice }
+        : click ? {} // a tap on the room itself does nothing
+          : { tapY: step, firePressed: input.start() || hit('KeyZ', 'KeyX') };
+      if (game.record) {
+        game.record.frames.push(Runs.encodeInput(inp));
+        if (game.record.track) game.record.track.push(ghostSample());
+      }
+    }
+    // A direction bit with Fire encodes a directly selected row. Stick navigation uses taps.
+    const direct = STORE_CHOICES.findIndex((direction) => inp[direction]);
+    if (direct >= 0 && direct !== shop.choice) {
+      shop.choice = direct;
+      shop.message = ''; shop.talkAt = shop.frame; shop.moved = true;
+      sound.sfx('climb', 65);
+    }
+    if (inp.tapY) {
+      shop.choice = (shop.choice + inp.tapY + STORE_CHOICES.length) % STORE_CHOICES.length;
+      shop.message = ''; shop.talkAt = shop.frame; shop.moved = true;
+      sound.sfx('climb', 65);
+    }
+    if (!inp.firePressed) return;
+    if (shop.choice === 4) {
+      startLevel(shop.nextLevel, null, shop.damagedLegs);
+      if (game.run.rules >= 13) settleBank(); // a salvage can leave 30 or more in the bank
+      return;
+    }
+    const upgrades = game.upgrades;
+    const cost = [SHIELD_COST, BOOTS_COST, ROTOR_COST][shop.choice];
+    if (game.run.rules >= 15 && shop.choice < 3) { buyKit15(shop, cost); return; }
+    if (shop.choice === 3) {
+      if (game.lives <= 1) { shop.message = 'KEEP YOUR LAST LIFE'; shop.talkAt = shop.frame; sound.sfx('warn'); return; }
+      game.lives--;
+      game.crewBolts += lifeSalvage();
+      upgrades.livesSalvaged++;
+      noteBuy('salvage');
+      shop.message = lifeSalvage() + ' BOLTS SALVAGED';
+      shop.fit = { kind: 'salvage', slot: game.lives - 1, at: shop.frame };
+    } else if (shop.choice === 1 && upgrades.boots >= MAX_BOOTS) {
+      shop.message = 'BOOTS AT MAX LEVEL'; sound.sfx('warn'); return;
+    } else if (shop.choice === 2 && upgrades.rotor >= MAX_ROTOR) {
+      shop.message = 'ROTOR AT MAX LEVEL'; sound.sfx('warn'); return;
+    } else if (game.crewBolts < cost) {
+      shop.message = 'NEED ' + (cost - game.crewBolts) + ' MORE BOLTS'; sound.sfx('warn'); return;
+    } else {
+      game.crewBolts -= cost;
+      if (shop.choice === 0) {
+        upgrades.shields++;
+        upgrades.shieldsBought++;
+        shop.message = 'SHIELD CHARGE FITTED';
+      } else if (shop.choice === 1) {
+        upgrades.boots++;
+        upgrades.bootsBought++;
+        shop.message = 'JUMP BOOTS UPGRADED';
+      } else {
+        upgrades.rotor++;
+        upgrades.rotorsBought++;
+        shop.message = 'HOLD JUMP TO GLIDE';
+      }
+      shop.fit = { kind: STORE_KINDS[shop.choice], spare: false, at: shop.frame };
+      noteBuy(['shields', 'boots', 'rotors'][shop.choice]);
+    }
+    shop.talkAt = shop.frame;
+    sound.sfx('power');
+  }
+  const STORE_KINDS = ['shield', 'boots', 'rotor'];
+
+  // Rules 15: one of each on a bot. Bought for a bot that has one, it waits in
+  // the Bot Bay for the next bot.
+  function noteBuy(item) { if (game.stats) game.stats.buys.push([game.shop.nextLevel - 1, item]); }
+  function buyKit15(shop, cost) {
+    const u = game.upgrades, spare = u.spare || (u.spare = { shields: 0, boots: 0, rotors: 0 });
+    const kind = ['shields', 'boots', 'rotors'][shop.choice];
+    const fitted = [u.shields > 0, u.boots > 0, u.rotor > 0][shop.choice];
+    if (fitted && spare[kind] >= MAX_SPARE) { shop.message = 'BOT BAY HAS ' + MAX_SPARE + ' SPARES'; sound.sfx('warn'); return; }
+    if (game.crewBolts < cost) { shop.message = 'NEED ' + (cost - game.crewBolts) + ' MORE BOLTS'; sound.sfx('warn'); return; }
+    game.crewBolts -= cost;
+    u[['shieldsBought', 'bootsBought', 'rotorsBought'][shop.choice]]++;
+    noteBuy(kind + (fitted ? '+' : ''));
+    if (fitted) { spare[kind]++; shop.message = 'A SPARE, FOR YOUR NEXT BOT'; }
+    else if (shop.choice === 0) { u.shields = 1; shop.message = 'SHIELD FITTED'; }
+    else if (shop.choice === 1) { u.boots = 1; shop.message = 'JUMP BOOTS FITTED'; }
+    else { u.rotor = ROTOR_GLIDES; shop.message = ROTOR_GLIDES + ' GLIDES: HOLD JUMP'; }
+    shop.fit = { kind: STORE_KINDS[shop.choice], spare: fitted, at: shop.frame };
+    shop.talkAt = shop.frame;
+    sound.sfx('power');
+  }
+
+  function recordedInput() {
+    if (game.replay) {
+      const replay = game.replay;
+      return replay.i < replay.frames.length ? Runs.decodeInput(replay.frames[replay.i++]) : {};
+    }
+    const inp = liveInput();
+    if (game.record) game.record.frames.push(Runs.encodeInput(inp));
+    return inp;
+  }
+
   function update(dt) {
     if (boss.on) { pressed = {}; anyPressed = false; click = null; return; }
     pollGamepads();
+    if (watchingReplay() && updateReplayControls()) {
+      pressed = {}; anyPressed = false; click = null;
+      return;
+    }
+    if (game.state === 'upgradeStore') {
+      if (game.replay && game.replay.i >= game.replay.frames.length) {
+        if (game.replay.resume) handOver();
+        else endReplay();
+      } else updateUpgradeStore();
+      pressed = {}; anyPressed = false; click = null;
+      return;
+    }
+    if (game.repair) {
+      updateRepair();
+      pressed = {}; anyPressed = false; click = null;
+      return;
+    }
     if (game.lifeFlash > 0) game.lifeFlash -= dt;
+    if (game.pointsFlash > 0) game.pointsFlash -= dt;
     if (game.hiFlash > 0) game.hiFlash -= dt;
     if (game.shake > 0) game.shake -= dt;
     if (game.zoom && (game.state === 'dying' || game.state === 'over')) game.zoom.t += dt;
@@ -2037,12 +2709,6 @@
     game.particles = game.particles.filter((q) => q.life > 0);
     keyRepeat();
 
-    // Watching a replay: Esc, P, Q or Start leaves it at any point.
-    if (game.replay && !game.replay.resume && ['intro', 'play', 'dying', 'clear', 'over'].includes(game.state) && hit('Escape', 'KeyP', 'KeyQ', 'PadStart')) {
-      endReplay();
-      pressed = {}; anyPressed = false;
-      return;
-    }
     switch (game.state) {
       case 'power':
         // Switched on: the familiar blue screen with LOAD"*",8,1 typed out, waiting
@@ -2079,7 +2745,7 @@
         if (game.timer <= 0) toTitle();
         break;
       case 'title':
-        game.titleTime += dt;
+        syncTitleTime();
         game.tuneShown = Math.max(0, game.tuneShown - dt);
         if (hit('KeyT')) playNextTune();
         // after a minute on the same tune (on any menu question): the robot comes apart, then
@@ -2109,7 +2775,7 @@
         break;
       case 'intro':
         game.timer -= dt;
-        if (game.timer <= 0 && (!game.record || game.record.target !== undefined)) {
+        if (game.timer <= 0 && (!game.record || game.record.target !== undefined) && !game.weightsPending) {
           game.state = 'play';
           if (game.bonusStage) sound.song('bumblebee'); // the bonus stage buzzes along
         }
@@ -2118,25 +2784,24 @@
         let inp;
         if (game.replay && game.replay.resume && game.replay.i >= game.replay.frames.length) { handOver(); break; }
         if (game.replay) {
-          // watching: Esc or P leaves; the recorded inputs drive the robot
-          if (!game.replay.resume && hit('Escape', 'KeyP', 'KeyQ', 'PadStart')) { endReplay(); break; }
+          // The recorded inputs drive the robot during playback.
           const r = game.replay;
           if (r.i >= r.frames.length) { game.state = 'replayEnd'; game.timer = 2; break; }
-          inp = Runs.decodeInput(r.frames[r.i++]);
+          inp = recordedInput();
         } else {
           if (input.pause()) { game.paused = !game.paused; game.pauseSel = 0; sound.sfx(game.paused ? 'pauseOn' : 'pauseOff'); }
           if (game.paused) { updatePauseMenu(); break; }
-          inp = liveInput();
-          if (game.record) game.record.frames.push(Runs.encodeInput(inp));
+          inp = recordedInput();
         }
-        updatePlayer(inp);
+        const repairing = callForRepair(inp);
+        if (!repairing) updatePlayer(inp);
         if (game.record && game.record.track) game.record.track.push(ghostSample());
-        if (game.state === 'play') updateWorld(dt);
+        if (!repairing && game.state === 'play') updateWorld(dt);
         break;
       }
       case 'replayEnd':
         game.timer -= dt;
-        if (game.timer <= 0 || hit('Escape', 'Space', 'Enter')) endReplay();
+        if (game.timer <= 0 || hit('Enter')) endReplay();
         break;
       case 'replays':
         updateReplays();
@@ -2144,9 +2809,12 @@
       case 'challenge':
         updateChallenge();
         break;
-      case 'dying':
-        if (game.replay && hit('Escape', 'KeyP', 'KeyQ', 'PadStart')) { endReplay(); break; }
-        updatePlayer({});
+      case 'dying': {
+        const canCatch = game.run.rules >= 10 && player.state === 'tumble' && !game.hazardDeath &&
+          (game.run.rules < 11 || player.tumbleCause === 'fall');
+        updatePlayer(canCatch ? recordedInput() : {});
+        if (canCatch && game.record?.track) game.record.track.push(ghostSample());
+        if (game.state === 'play') break;
         collectBolts(); // falling to its death through a bolt still collects it
         // and catching the level's last bolt on the way down wins the level: no life lost
         if (!game.endless && player.state === 'tumble' && game.bolts.every((b) => b.got)) { if (game.bonusStage) endBonus(true); else levelCleared(); break; }
@@ -2154,6 +2822,7 @@
         if (game.timer <= 0 && game.bonusStage) { endBonus(false); break; } // a fall ends the bonus stage, nothing more
         if (game.timer <= 0) {
           game.lives -= 1;
+          loseKit();
           saveTurn();
           const next = nextPlayer();
           if (next < 0) {
@@ -2166,14 +2835,25 @@
             if (game.endless) endlessRespawn();
             spawnPlayer(true);
             game.state = 'play';
+            game.newBot = true;
+            aimPieces();
           } else {
             loadTurn(next); // next player's turn, on their own level with their own bolts
             startLevel(game.level, game.players[next].got);
           }
         }
         break;
+      }
       case 'clear': {
         game.timer -= dt;
+        if (canFavourite() && !game.bonusStage) {
+          // thumbs up: F, the stick up, or a tap on the left of the dialog; thumbs
+          // down: the stick down, or a tap on the right. (the stick only after a
+          // moment, so a climb into the last bolt doesn't vote)
+          const row = click ? clickRow() : -1, onBox = row >= 10 && row <= 16, settled = game.clearClock > 0.4;
+          if (hit('KeyF') || (settled && hit('ArrowUp', 'KeyW')) || (onBox && click.x < SCREEN_W / 2)) voteLevel(1);
+          else if ((settled && hit('ArrowDown', 'KeyS')) || (onBox && click.x >= SCREEN_W / 2)) voteLevel(-1);
+        }
         // after a cheer, the robot comes apart, each part clanking off in turn
         const before = disassemblyClock();
         game.clearClock += dt;
@@ -2187,22 +2867,48 @@
           if (game.practice) { finishPractice('PRACTICE CLEARED. TRY AGAIN?'); break; }
           // rules 3: after every fifth level, a bonus stage before the next one
           const n = game.level;
-          if (game.bonusStage) { game.bonusStage = null; startLevel(n + 1, null); }
+          if (game.bonusStage) {
+            const { damagedLegs } = game.bonusStage;
+            game.bonusStage = null;
+            if (game.run.rules >= 10) openUpgradeStore(n + 1, damagedLegs);
+            else startLevel(n + 1, null, damagedLegs);
+          }
           else if (game.run.rules >= 3 && !game.endless && n % 5 === 0) startBonus(n);
-          else startLevel(n + 1, null);
+          else startLevel(n + 1, null, player.damagedLegs);
         }
         break;
       }
       case 'over':
         game.timer -= dt;
-        if (game.replay) { if (game.timer <= -1.5 || hit('Escape', 'Space', 'Enter')) endReplay(); break; }
-        if (game.timer <= 0 && input.start()) endGame(false);
+        if (game.replay) { if (game.timer <= (game.run.rules >= 10 ? -6 : -1.5) || hit('Enter')) endReplay(); break; }
+        if (canFavourite() && !game.summaryQuit && (hit('KeyF') || (click && clickRow() === game.favRow))) {
+          delete pressed.Enter; delete pressed.Space;
+          game.favRun = !game.favRun;
+          sound.sfx(game.favRun ? 'oneup' : 'climb', game.favRun ? undefined : 60);
+        }
+        if (game.timer <= 0 && input.start()) endGame(game.summaryQuit);
         break;
     }
     if (pressed.KeyM) sound.toggleMute();
     pressed = {};
     anyPressed = false;
     click = null;
+  }
+
+  // Rules 15: the hazard or enemy making its first appearance on this level, as its
+  // one line of explanation, or null.
+  function introDebut() {
+    if (!game.run || game.run.rules < 15 || game.endless || game.bonusStage || game.practice) return null;
+    const debut = Level.threatDebut15(game.run.seed, game.run.weights);
+    const t = Object.keys(debut).find((k) => debut[k] === game.level && (k === 'stealer' ? game.lv.stealers : (game.lv.threats || []).includes(k)));
+    return t ? Threats.DEBUT[t] : null;
+  }
+  // How many bridge levels this browser has been shown the switch hint on.
+  function bridgeHintsSeen() {
+    try { return Number(localStorage.getItem('botman.bridgeHints')) || 0; } catch (e) { return 99; }
+  }
+  function countBridgeHint() {
+    try { localStorage.setItem('botman.bridgeHints', String(bridgeHintsSeen() + 1)); } catch (e) { /* storage unavailable */ }
   }
 
   // ---------- drawing ----------
@@ -2321,7 +3027,16 @@
         if (slope) drawRamp(c, r, slope, colours); else ctx.drawImage(girder, OX + c * TILE, OY + r * TILE);
       }
     }
-    if (lv.style === 'bridge' && !game.bolts[0].got) {
+    // the gaps that switches will close, dotted, with cyan posts at their ends
+    for (const gap of lv.puzzle ? lv.effects.filter((e) => e.type === 'bridge' && !game.bolts[e.bolt].got) : []) {
+      const y = SY(gap.row * TILE + 4);
+      ctx.fillStyle = C64[K.DGREY];
+      for (let x = gap.from; x <= gap.to; x++) ctx.fillRect(S(x * TILE + 2), y, 2, 1);
+      ctx.fillStyle = C64[K.CYAN];
+      ctx.fillRect(S(gap.from * TILE - 2), y - 2, 2, 3);
+      ctx.fillRect(S((gap.to + 1) * TILE), y - 2, 2, 3);
+    }
+    if (lv.style === 'bridge' && !lv.puzzle && !game.bolts[0].got) {
       const gap = lv.effects[0];
       const y = SY(gap.row * TILE + 4);
       ctx.fillStyle = C64[K.DGREY];
@@ -2348,12 +3063,72 @@
     }
   }
 
+  // Rules 15: a walled level has a solid column down each edge; on a tunnel level,
+  // chevrons at the open edges show the way through.
+  function drawWalls() {
+    if (!game.run || game.run.rules < 15 || game.endless || game.bonusStage) return;
+    const g = game.scheme.girder;
+    if (game.lv.walls) {
+      for (const x of [0, SCREEN_W - WALL_PX]) {
+        ctx.fillStyle = C64[g[1]];
+        ctx.fillRect(S(x), SY(16), WALL_PX, SCREEN_H - 16);
+        ctx.fillStyle = C64[g[2]];
+        for (let y = 18; y < SCREEN_H; y += 6) ctx.fillRect(S(x + 1), SY(y), 1, 1);
+      }
+      return;
+    }
+    if (Math.floor(game.time * 2) % 2) return;
+    // (rules 16 free-form levels: wherever a girder reaches the edge)
+    const edgeRows = game.lv.free ? [...Array(H).keys()].filter((r) => game.lv.solid[r][0] || game.lv.solid[r][W - 1]) : Level.FLOORS;
+    for (const r of edgeRows) {
+      const y = r * TILE - 7;
+      if (y < 16) continue;
+      ctx.fillStyle = C64[K.DGREY];
+      for (const [x, d] of [[1, -1], [SCREEN_W - 4, 1]]) {
+        // a little arrow pointing off the edge: this way round
+        ctx.fillRect(S(x + (d < 0 ? 0 : 2)), SY(y + 2), 1, 1);
+        ctx.fillRect(S(x + 1), SY(y + 1), 1, 3);
+        ctx.fillRect(S(x + (d < 0 ? 2 : 0)), SY(y), 1, 5);
+      }
+    }
+  }
+
+  function drawThreats() {
+    const d = { g: ctx, C64, K, S, SY, time: game.time, W: SCREEN_W, H: SCREEN_H };
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(OX, OY + 16, SCREEN_W, SCREEN_H - 16);
+    ctx.clip();
+    Threats.draw(game.threats, d);
+    for (const i of Threats.marked(game.threats)) {
+      const b = game.bolts[i];
+      if (!b.got) Threats.drawMark(d, b.x * TILE + 4, b.row * TILE + 4);
+    }
+    ctx.restore();
+  }
+
+  // Swinging ropes: a hook under the girder, the rope as a dotted line, a knot at the end.
+  function drawSwings() {
+    for (const sw of game.swings || []) {
+      ctx.fillStyle = C64[K.GREY];
+      ctx.fillRect(S(sw.ax - 2), SY(sw.ay), 4, 2);
+      const steps = Math.ceil(sw.len / 2);
+      ctx.fillStyle = C64[K.ORANGE];
+      for (let i = 1; i <= steps; i++) {
+        const k = i / steps;
+        ctx.fillRect(S(sw.ax + (sw.ex - sw.ax) * k) - 1, SY(sw.ay + (sw.ey - sw.ay) * k), 2, 1);
+      }
+      ctx.fillStyle = C64[K.BROWN];
+      ctx.fillRect(S(sw.ex) - 2, SY(sw.ey), 4, 2);
+    }
+  }
+
   function drawBolts() {
     const flash = Math.floor(game.time * 6) % 2;
     for (const b of game.bolts) {
       if (b.got) continue;
       const bob = Math.floor(game.time * 4 + b.x) % 4 === 0 ? 1 : 0;
-      const opensBridge = game.lv.style === 'bridge' && b === game.bolts[0];
+      const opensBridge = game.lv.puzzle ? game.lv.effects.some((e) => e.type === 'bridge' && game.bolts[e.bolt] === b) : game.lv.style === 'bridge' && b === game.bolts[0];
       const colour = opensBridge ? K.CYAN : flash ? K.YELLOW : K.ORANGE;
       ctx.drawImage(sprite('bolt', colour, SHARED.bolt), S(b.x * TILE), SY(b.row * TILE + bob));
     }
@@ -2394,7 +3169,7 @@
     }
     if (game.hazardDeath) return; // drawn in front of the hazard surface
     if (p.state === 'dead') { drawWreck(p, p.lieStep); return; }
-    const ps = game.state === 'clear' ? { name: 'cheer', flip: false, rot: 0 } : Player.pose(p);
+    const ps = game.state === 'clear' || game.repairHold > 0 ? { name: 'cheer', flip: false, rot: 0 } : Player.pose(p);
     if (ps.name === 'assemble') { drawAssembly(p, ps.clock); return; }
     const look = myLook();
     const img = sprite(ps.name, look.body, look.trim, ps.flip, ps.rot);
@@ -2403,12 +3178,154 @@
     const x0 = S(p.x - img.width / 2), y0 = SY(top);
     const daze = ps.daze !== undefined && dazeRing(ps.flip ? x0 + img.width - 3 : x0 + 3, y0 - 5, ps.daze);
     if (daze) daze(false); // the far side of the ring, behind the head
+    drawKit(ps, img, x0, y0, false);
     ctx.drawImage(img, x0, y0);
+    drawKit(ps, img, x0, y0, true);
+    if (p.rotor && p.state === 'fall') {
+      const x = S(p.x);
+      const span = Math.floor(game.time * 30) % 2 ? 8 : 4;
+      ctx.fillStyle = C64[K.LGREY];
+      ctx.fillRect(x - 1, y0 - 4, 2, 4);
+      ctx.fillStyle = C64[K.CYAN];
+      ctx.fillRect(x - span, y0 - 5, span * 2 + 1, 1);
+    }
+    // rules 12: a fall or jump that will end badly gets a big blinking "!" from the start
+    if (p === player && game.fallForecast) {
+      const flash = Math.floor(game.time * 8) % 2;
+      const colour = game.fallForecast === 'tumble' ? (flash ? K.LRED : K.WHITE) : (flash ? K.YELLOW : K.WHITE);
+      text(ctx, '!', S(p.x) - 8, y0 - 18, colour, 2);
+    }
     if (daze) daze(true);
     if (ps.eyes !== undefined) { // powering up: the eyes flash
       ctx.fillStyle = C64[ps.eyes ? K.WHITE : K.YELLOW];
       ctx.fillRect(x0 + 4, y0 + 3, 2, 1);
       ctx.fillRect(x0 + 10, y0 + 3, 2, 1);
+    }
+  }
+
+  // What the bot has fitted shows on it: a blue outline while it has a shield
+  // (flashing as the shield takes a hit), coloured boots, a folded rotor on top.
+  const BOOT_COLOURS = [K.ORANGE, K.LRED, K.YELLOW];
+  function drawKit(ps, img, x0, y0, front) {
+    const kit = game.upgrades;
+    if (!kit) return;
+    if (!front) {
+      const guard = game.shieldGrace > 0;
+      if (!kit.shields && !guard) return;
+      const colour = guard ? (Math.floor(game.time * 16) % 2 ? K.WHITE : K.CYAN) : K.LBLUE;
+      ctx.drawImage(window.Gfx.outline(ps.name, colour, ps.flip, ps.rot), x0 - 1, y0 - 1);
+      return;
+    }
+    if (ps.rot) return; // tumbling: no room to tell
+    if (kit.boots > 0) {
+      const colour = BOOT_COLOURS[Math.min(kit.boots, BOOT_COLOURS.length) - 1];
+      const boots = sprite(ps.name, colour, [colour, colour], ps.flip);
+      ctx.drawImage(boots, 0, img.height - 2, img.width, 2, x0, y0 + img.height - 2, img.width, 2);
+    }
+    if (kit.rotor > 0 && !(player.rotor && player.state === 'fall')) {
+      const x = x0 + Math.floor(img.width / 2);
+      ctx.fillStyle = C64[K.LGREY];
+      ctx.fillRect(x - 1, y0 - 2, 2, 2);
+      ctx.fillStyle = C64[K.CYAN];
+      ctx.fillRect(x - 2, y0 - 3, 5, 1);
+    }
+  }
+
+  function drawBoltStoreCutaway(repair) {
+    const { frame } = repair;
+    const installing = repair.stage === 'install';
+    const done = installing && frame >= REPAIR_COMPLETE;
+    const store = window.Crew.boltStorePicture(game.crewBolts, frame / Player.FPS, done);
+    const menu = game.run.rules >= 11;
+    const opening = installing ? 1 : Math.min(1, frame / BOLT_STORE_ZOOM);
+    const scale = 1 + opening * 0.4;
+    const width = Math.round(store.width * scale), height = Math.round(store.height * scale);
+    const storeX = OX + 233 - Math.floor(width / 2), panelY = OY + 99;
+    ctx.fillStyle = C64[K.BLACK];
+    ctx.fillRect(OX, OY + 16, SCREEN_W, SCREEN_H - 16);
+    ctx.drawImage(store, storeX, panelY, width, height);
+
+    const botScale = 2 + Math.floor(opening);
+    const botX = OX + 84, botY = panelY + height - 8;
+    ctx.fillStyle = C64[K.DGREY];
+    ctx.fillRect(OX + 22, panelY, 124, height);
+    ctx.fillStyle = C64[K.BLACK];
+    ctx.fillRect(OX + 24, panelY + 2, 120, height - 4);
+    text(ctx, done ? 'READY' : 'BOTMAN', OX + 30, panelY + 5, K.LBLUE);
+    ctx.save();
+    ctx.translate(botX, botY);
+    ctx.scale(botScale, botScale);
+    if (installing) drawLegRepair(0, 0);
+    else {
+      const look = myLook();
+      const img = sprite('stand', look.body, look.trim);
+      const x = -img.width / 2, y = -img.height;
+      ctx.drawImage(img, 0, 0, img.width, 9, x, y, img.width, 9);
+      ctx.drawImage(img, 0, 9, img.width, 3, x + 1, y + 10, img.width, 2);
+      ctx.fillStyle = C64[frame % 12 < 6 ? K.YELLOW : K.DGREY];
+      ctx.fillRect(-1, y - 1, 2, 1);
+    }
+    ctx.restore();
+
+    if (installing) {
+      centre(done ? 'AYE, YOU ARE ALL SET!' : 'FITTING NEW LEGS', 8, done ? K.LGREEN : K.YELLOW);
+      return;
+    }
+    if (frame < BOLT_STORE_ZOOM || repair.stage === 'storeExit') return;
+
+    const bx = OX + 48, by = OY + 40, bw = SCREEN_W - 96;
+    ctx.fillStyle = C64[K.LBLUE];
+    ctx.fillRect(bx, by, bw, 48);
+    ctx.fillRect(OX + 228, by + 48, 8, 5);
+    ctx.fillRect(OX + 232, by + 53, 4, 3);
+    ctx.fillStyle = C64[K.BLACK];
+    ctx.fillRect(bx + 2, by + 2, bw - 4, 44);
+    centre('AYE, I CAN FIX THAT.', 6, K.WHITE);
+    if (repair.shortOnBolts) {
+      centre('WE NEED MORE BOLTS.', 7, K.WHITE);
+      centre(REPAIR_COST + ' SHOULD DO IT!', 9, K.YELLOW);
+    } else {
+      centre('I HAVE THE PARTS.', 7, K.WHITE);
+      centre(menu ? 'READY WHEN YOU ARE.' : 'HOLD UP. SENDING LEGS!', 9, K.YELLOW);
+    }
+    if (menu) {
+      const available = !repair.shortOnBolts;
+      centre((repair.cancelSelected ? '  ' : '> ') + 'REPAIR LEGS  ' + REPAIR_COST + ' BOLTS',
+        REPAIR_CHOICE_ROW, available ? (repair.cancelSelected ? K.LBLUE : K.YELLOW) : K.GREY);
+      centre((repair.cancelSelected ? '> ' : '  ') + 'CANCEL',
+        CANCEL_REPAIR_ROW, repair.cancelSelected ? K.YELLOW : K.LBLUE);
+    }
+  }
+
+  function drawLegRepair(feetX, feetY) {
+    const frame = game.repair.frame, look = myLook();
+    const body = sprite('cheer', look.body, look.trim);
+    const legs = sprite('stand', look.body, look.trim);
+    const x = feetX - body.width / 2, y = feetY - body.height;
+    const seam = 9;
+    ctx.drawImage(body, 0, 0, body.width, seam, x, y, body.width, seam);
+    const split = legs.width / 2;
+    const rows = legs.height - seam;
+    for (const [i, attach] of [42, 54].entries()) {
+      const flight = 1 - Math.max(0, Math.min(1, (frame - (attach - 20)) / 20));
+      const side = i ? 1 : -1;
+      const sx = i * split;
+      if (frame >= attach - 20) {
+        const lx = x + sx + Math.round(side * 24 * flight * flight);
+        const ly = y + seam - Math.round(9 * flight);
+        ctx.drawImage(legs, sx, seam, split, rows, lx, ly, split, rows);
+        if (frame < attach + 5) {
+          ctx.fillStyle = C64[frame % 2 ? K.YELLOW : K.WHITE];
+          ctx.fillRect(lx + Math.floor(split / 2), ly - 2, 2, 2);
+        }
+      } else if (frame < 16) {
+        const offset = Math.floor(frame / 4);
+        ctx.drawImage(legs, sx, seam, split, rows, x + sx + side * offset, y + seam + offset, split, rows);
+      }
+    }
+    if (frame >= 64 && frame < 78 && frame % 4 < 2) {
+      ctx.fillStyle = C64[K.WHITE];
+      ctx.fillRect(x + split - 1, y + 3, 2, 1);
     }
   }
 
@@ -2550,12 +3467,13 @@
     if (clock > 16 && head) { const ring = dazeRing(head.x, head.y - 4, clock); ring(false); ring(true); }
   }
 
-  function drawAssembly(p, clock, apart) {
-    if (game.state !== 'play' && !apart) return; // parts start flying once play begins
-    const look = myLook();
-    const img = sprite('stand', look.body, look.trim);
+  // Where each part of an assembling robot is: its piece of the sprite, where it
+  // is on the way in, and t (1 when it has landed).
+  function piecesAt(p, clock) {
+    const img = sprite('stand', myLook().body, myLook().trim);
     const fx = p.x - img.width / 2, fy = p.y - img.height;
     const { stagger, flight } = Player.ASSEMBLY;
+    const out = [];
     PIECES.forEach(([sx, sy, w, h], k) => {
       const t = (clock - k * stagger) / flight;
       if (t < 0) return;
@@ -2565,7 +3483,43 @@
       const bow = st.arc * Math.sin(Math.PI * e);   // swing in on a curve
       const ox = st.dx * (1 - e) - (st.dy / len) * bow;
       const oy = st.dy * (1 - e) + (st.dx / len) * bow;
-      const dx = S(fx + sx + ox), dy = SY(fy + sy + oy);
+      out.push({ k, sx, sy, w, h, t, x: fx + sx + ox, y: fy + sy + oy });
+    });
+    return out;
+  }
+
+  // A bot sent up after a death comes out of the Bot Bay's hatch: its parts are
+  // aimed from there (wherever the crew's rooms are drawn) to where it appears.
+  function aimPieces() {
+    const hatch = window.Crew.hatch();
+    const rect = view.getBoundingClientRect();
+    if (!hatch || !rect.width) return;
+    const hx = (hatch.x - rect.left) * SCREEN_W / rect.width, hy = (hatch.y - rect.top) * SCREEN_H / rect.height;
+    const scroll = game.endless ? Math.round(game.endless.scroll) : 0;
+    const img = sprite('stand', myLook().body, myLook().trim);
+    player.pieceStarts = PIECES.map(([sx, sy]) => ({
+      dx: hx - (player.x - img.width / 2 + sx), dy: hy - (player.y - img.height + sy + scroll), arc: (Math.random() - 0.5) * 30,
+    }));
+  }
+
+  // The parts of a new bot still on their way, in the window's pixels, for the
+  // crew to draw where they cross outside the game screen.
+  function flyingParts() {
+    const rect = view.getBoundingClientRect();
+    if (!rect.width || !player.pieceStarts) return null;
+    const scale = rect.width / SCREEN_W, scroll = game.endless ? Math.round(game.endless.scroll) : 0;
+    return piecesAt(player, Player.pose(player).clock ?? Player.ASSEMBLED).filter((pc) => pc.t < 1).map((pc) => ({
+      sx: pc.sx, sy: pc.sy, w: pc.w, h: pc.h, scale,
+      x: rect.left + pc.x * scale, y: rect.top + (pc.y + scroll) * scale,
+    }));
+  }
+
+  function drawAssembly(p, clock, apart) {
+    if (game.state !== 'play' && !apart) return; // parts start flying once play begins
+    const img = sprite('stand', myLook().body, myLook().trim);
+    const { flight } = Player.ASSEMBLY;
+    piecesAt(p, clock).forEach(({ sx, sy, w, h, t, x, y }) => {
+      const dx = S(x), dy = SY(y);
       ctx.drawImage(img, sx, sy, w, h, dx, dy, w, h);
       if (t >= 1 && t < 1 + 6 / flight && !apart) { // a spark where it clanks into place
         ctx.fillStyle = C64[K.WHITE];
@@ -2628,6 +3582,27 @@
 
   function pad(n, len) { return String(n).padStart(len, '0'); }
 
+  function fallAlert() {
+    if (!(game.run?.rules >= 12) || (game.state !== 'play' && game.state !== 'dying')) return null;
+    const p = player;
+    if (game.fallForecast === 'injured') return { text: '! HARD LANDING !', colour: K.YELLOW };
+    if (game.fallForecast === 'tumble') return { text: '! TOO FAR - GRAB !', colour: K.LRED };
+    if (p.state === 'tumble' && p.tumbleCause === 'fall') {
+      // with a rotor fitted, the jump button glides instead
+      return env.rotorLevel > 0 ? { text: '! HOLD JUMP TO GLIDE !', colour: K.LRED } : { text: '! HOLD UP TO GRAB !', colour: K.LRED };
+    }
+    return null;
+  }
+
+  // Seconds since a death that a spare bot will replace (the Bot Bay sends it up
+  // and the status line says it's coming), or null.
+  function botInbound() {
+    if (game.state !== 'dying' || game.lives <= 0 || game.bonusStage || game.hazardDeath || game.deathAt === undefined) return null;
+    const age = game.time - game.deathAt;
+    return age >= INBOUND_AFTER ? age : null;
+  }
+  const INBOUND_AFTER = 0.6; // (a fall that might still be caught gets a moment first)
+
   function drawHud() {
     text(ctx, 'SCORE ' + pad(game.score, 6), OX, OY, K.WHITE);
     if (game.players.length > 1) text(ctx, 'PLAYER ' + (game.cur + 1), OX + 16 * 8, OY, myLook().body);
@@ -2640,14 +3615,36 @@
     else text(ctx, 'LEVEL ' + pad(game.level, 2), OX + 31 * 8, OY, K.YELLOW);
     const left = game.bolts.filter((b) => !b.got).length;
     if (!game.endless) text(ctx, 'BOLTS ' + pad(left, 2), OX, OY + 8, K.CYAN);
+    // rules 15: par time, as a bar under the bolts that shrinks; when it's gone,
+    // the bolt stealers come
+    const par = Threats.parLeft(game.threats);
+    if (par !== null) {
+      const w = Math.max(0, Math.round(62 * par / game.threats.par));
+      ctx.fillStyle = C64[par > 10 ? K.CYAN : par > 0 ? K.YELLOW : Math.floor(game.time * 6) % 2 ? K.LRED : K.BLACK];
+      ctx.fillRect(OX, OY + 15, par > 0 ? w : 62, 1);
+    }
 
-    // the level's name, in the middle of the second line (blinking REPLAY when watching)
+    // The replay speed or level name goes in the middle of the second line.
     // (on a bonus stage, the clock instead of the level's name)
     const clock = game.bonusStage ? 'BONUS  TIME ' + pad(Math.ceil(game.bonusStage.time), 2) : null;
-    const mid = game.replay && !game.replay.resume && Math.floor(game.time * 2) % 2 === 0 ? 'REPLAY' : clock || game.lv.name;
-    const beat = game.hiFlash > 0, extra = beat || game.lifeFlash > 0;
-    const shown = beat ? (Math.floor(game.time * 3) % 2 ? 'NEW HIGH SCORE!' : '+1 LIFE!') : extra ? 'EXTRA LIFE!' : mid;
-    text(ctx, shown, OX + Math.floor((10 + 33) / 2 - shown.length / 2) * 8, OY + 8, extra ? BANNER[Math.floor(game.time * 12) % BANNER.length] : mid === 'REPLAY' ? K.YELLOW : K.ORANGE);
+    const mid = watchingReplay() ? 'REPLAY ' + (game.replay.paused ? REPLAY_RATES[game.replay.rate] : replayRate()) + 'X' : clock || game.lv.name;
+    const inbound = botInbound() !== null || (game.newBot && player.state === 'arrive');
+    const beat = game.hiFlash > 0, extra = beat || game.lifeFlash > 0 || game.pointsFlash > 0 || inbound;
+    const shown = beat ? (Math.floor(game.time * 3) % 2 ? 'NEW HIGH SCORE!' : '+1 LIFE!')
+      : game.lifeFlash > 0 ? 'EXTRA LIFE!' : game.pointsFlash > 0 ? 'BAY FULL +' + BOT_POINTS : inbound ? 'NEW BOT INBOUND!' : mid;
+    const alert = fallAlert();
+    if (alert) { // rules 12: a hard landing ahead, or a tumble that can still be caught
+      const col = Math.floor((10 + 33) / 2 - alert.text.length / 2);
+      const on = Math.floor(game.time * 8) % 2 === 0;
+      ctx.fillStyle = C64[on ? alert.colour : K.BLACK];
+      ctx.fillRect(OX + (col - 1) * 8, OY + 8, (alert.text.length + 2) * 8, 8);
+      text(ctx, alert.text, OX + col * 8, OY + 8, on ? K.BLACK : alert.colour);
+    } else if (watchingReplay()) {
+      text(ctx, mid, OX + 104, OY + 8, K.YELLOW);
+      text(ctx, game.replay.paused ? 'RESUME' : 'P:PAUSE', OX + 192, OY + 8, K.LBLUE);
+    } else {
+      text(ctx, shown, OX + Math.floor((10 + 33) / 2 - shown.length / 2) * 8, OY + 8, extra ? BANNER[Math.floor(game.time * 12) % BANNER.length] : K.ORANGE);
+    }
     for (let i = 0; i < Math.max(0, game.lives); i++) {
       ctx.drawImage(sprite('life', myLook().body, myLook().trim), OX + SCREEN_W - 14 - i * 14, OY + 10);
     }
@@ -2692,10 +3689,11 @@
     const boards = BOARDS();
     if (boards.length > 1) {
       const labels = boards.map((b) => (b === sb.tab ? '>' + BOARD_NAMES[b] + '<' : ' ' + BOARD_NAMES[b] + ' '));
-      const str = labels.join('  ');
-      const x0 = Math.floor((40 - str.length) / 2);
+      // (five tabs fill the 40 columns with one space between them)
+      const str = labels.join(' ');
+      const x0 = Math.max(0, Math.floor((40 - str.length) / 2));
       let col = x0;
-      boards.forEach((b, i) => { textAt(labels[i], col, 4, b === sb.tab ? K.YELLOW : K.GREY); col += labels[i].length + 2; });
+      boards.forEach((b, i) => { textAt(labels[i], col, 4, b === sb.tab ? K.YELLOW : K.GREY); col += labels[i].length + 1; });
     }
     const COLOURS = [K.WHITE, K.CYAN, K.LGREEN, K.LBLUE, K.PURPLE, K.ORANGE, K.LRED, K.GREY, K.LGREY, K.GREY];
     if (sb.tab === 'local') {
@@ -2935,13 +3933,27 @@
 
   function drawReplays() {
     const rv = game.rv;
-    centre('REPLAYS', 1, K.YELLOW, 2);
-    if (Online.on) centre('THE LATEST RUNS, NEWEST FIRST', 3, K.GREY);
+    const favs = rv.mode === 'favs';
+    centre(favs ? 'FAVOURITES' : 'REPLAYS', 1, K.YELLOW, 2);
+    if (Online.on) centre(favs ? (loadName() ? 'YOURS (' + loadName() + '), NEWEST FIRST' : 'POST A RUN FIRST: YOUR INITIALS') : 'THE LATEST RUNS, NEWEST FIRST', 3, K.GREY);
     const rows = rv.rows;
+    if (favs && rows.length) {
+      textAt('LEVEL            RUN          LV', 3, 4, K.GREY);
+      rows.forEach((f, i) => {
+        const sel = i === rv.sel;
+        const line = (f.kind === 'run' ? 'WHOLE RUN' : f.title || 'LEVEL').slice(0, 16).padEnd(16) + ' ' + shortCode(f.code).padEnd(12) + ' ' + pad(f.level, 2);
+        textAt(line, 3, 6 + i, sel && !rv.onBack ? K.YELLOW : f.kind === 'run' ? K.LGREEN : K.LBLUE);
+        if (sel && !rv.onBack) ctx.drawImage(sprite('arrow', C64_CYCLE[Math.floor(game.time * 30) % C64_CYCLE.length], SHARED.bolt), OX + 4, OY + (6 + i) * 8 + 1);
+      });
+      if (rv.message) centre(rv.message, 19, K.LRED);
+      drawActions(replayActions(rv), rv.onBack ? 'back' : null);
+      return;
+    }
     if (!rows.length) {
       if (rv.loading) centre('LOADING...', 10, K.GREY);
       else if (rv.error) centre("COULDN'T REACH THE WORLD DATABASE", 10, K.LRED);
-      else centre(Online.on ? 'NO RUNS IN THE WORLD YET' : 'WORLD REPLAYS ARE OFFLINE', 8, K.WHITE);
+      else centre(!Online.on ? 'WORLD REPLAYS ARE OFFLINE' : favs ? 'NO FAVOURITES YET' : 'NO RUNS IN THE WORLD YET', 8, K.WHITE);
+      if (favs && !rv.loading) centre('F ON A LEVEL CLEAR OR RUN SUMMARY', 10, K.GREY);
       drawActions(replayActions(rv), rv.onBack ? 'back' : null);
       return;
     }
@@ -3156,6 +4168,66 @@
     centre(share.message || 'SEND THIS CODE TO A FRIEND', 22, K.GREY);
   }
 
+  // The store is a full-screen scene (src/shop.js); here is what goes in it.
+  function storeCards() {
+    const u = game.upgrades, r15 = game.run.rules >= 15, bank = game.crewBolts;
+    const sp = u.spare || { shields: 0, boots: 0, rotors: 0 };
+    const kit = (kind, title, cost, have, spare, max) => {
+      const full = r15 ? have && spare >= MAX_SPARE : have >= max;
+      const card = { kind, title, price: String(cost), bolt: true, level: kind === 'boots' && !r15 ? Math.min(MAX_BOOTS, u.boots + 1) : 1 };
+      card.ok = !full && bank >= cost;
+      if (full) { card.status = r15 ? 'FULL' : 'MAX'; card.statusColour = K.GREY; }
+      else if (r15 && have) { card.status = spare ? 'SPARE ' + spare : 'FITTED'; card.statusColour = spare ? K.LBLUE : K.LGREEN; }
+      else if (!r15 && kind !== 'shield' && have) card.status = 'LV ' + have + '/' + max;
+      else if (!r15 && kind === 'shield' && have) card.status = 'HAVE ' + have;
+      if (!full && bank < cost) { card.status = 'NEED ' + (cost - bank); card.statusColour = K.LRED; }
+      return card;
+    };
+    return [
+      kit('shield', 'SHIELD', SHIELD_COST, u.shields, sp.shields, Infinity),
+      kit('boots', 'BOOTS', BOOTS_COST, u.boots, sp.boots, MAX_BOOTS),
+      kit('rotor', 'ROTOR', ROTOR_COST, u.rotor > 0 ? (r15 ? 1 : u.rotor) : 0, sp.rotors, MAX_ROTOR),
+      { kind: 'salvage', title: 'SALVAGE', price: '+' + lifeSalvage(), bolt: true, ok: game.lives > 1,
+        ...(game.lives > 1 ? {} : { status: 'LAST', statusColour: K.LRED }) },
+      { kind: 'go', title: 'GO', price: 'LEVEL', ok: true, status: String(game.shop.nextLevel), statusColour: K.WHITE },
+    ];
+  }
+
+  // What the owner says: what you just bought, else a word about the part
+  // you're looking at.
+  function storeTalk() {
+    const shop = game.shop, r15 = game.run.rules >= 15, u = game.upgrades;
+    if (shop.message) return [shop.message];
+    if (!shop.moved && shop.frame < 150) return ["AYE, WHAT'LL IT BE?", shop.damagedLegs ? 'THOSE LEGS LOOK ROUGH.' : 'LOOKING SHARP TODAY.'];
+    switch (shop.choice) {
+      case 0: return r15 && u.shields ? ['ONE SHIELD A BOT. ANOTHER', 'WAITS FOR YOUR NEXT ONE.'] : ['A SHIELD TAKES ONE HIT', 'SO YOU DON\'T HAVE TO.'];
+      case 1: return r15 && u.boots ? ['ONE PAIR A BOT. ANOTHER', 'WAITS FOR YOUR NEXT ONE.'] : ['JUMP BOOTS: JUMP HIGHER', 'AND FURTHER.'];
+      case 2: return r15 ? [ROTOR_GLIDES + ' GLIDES IN A ROTOR.', 'HOLD JUMP AS YOU FALL.'] : ['A ROTOR. HOLD JUMP', 'AS YOU FALL TO GLIDE.'];
+      case 3: return game.lives > 1 ? ['SCRAP A SPARE BOT', 'FOR ' + lifeSalvage() + ' BOLTS OF PARTS?'] : ['NOT YOUR LAST BOT.', 'I WON\'T DO IT.'];
+      default: return ['OFF YOU GO, THEN.', 'LEVEL ' + shop.nextLevel + '. MIND THE GAPS!'];
+    }
+  }
+
+  // A thumb, 8 pixels square: up, or down.
+  const THUMB = ['...#....', '..##....', '..##....', '.#######', '##.#####', '##.####.', '##.####.', '##.###..'];
+  function drawThumb(x, y, up, colour) {
+    ctx.fillStyle = C64[colour];
+    THUMB.forEach((row, i) => { for (let j = 0; j < 8; j++) if (row[j] === '#') ctx.fillRect(x + j, y + (up ? i : 7 - i), 1, 1); });
+  }
+
+  function drawUpgradeStore() {
+    const shop = game.shop, u = game.upgrades, r15 = game.run.rules >= 15;
+    const said = storeTalk().join('|');
+    if (said !== shop.said) { shop.said = said; shop.talkAt = shop.frame; }
+    window.Shop.draw(ctx, OX, OY, {
+      frame: shop.frame, look: myLook(), bolts: game.crewBolts, lives: game.lives, lifeBolts: LIFE_BOLTS,
+      kit: { shield: u.shields > 0, boots: u.boots > 0, bootLevel: r15 ? 1 : u.boots, rotor: u.rotor > 0,
+        glides: r15 ? u.rotor : 3, damaged: !!shop.damagedLegs },
+      spare: r15 ? u.spare : null, cards: storeCards(), choice: shop.choice, say: storeTalk(),
+      talking: shop.frame - shop.talkAt < 50, fit: shop.fit,
+    });
+  }
+
   function draw() {
     if (game.state === 'power') { drawPower(); return; }
     if (game.state === 'boot') { /* the demo draws its own border */ }
@@ -3193,6 +4265,9 @@
       case 'replayShare':
         drawReplayShare();
         return;
+      case 'upgradeStore':
+        drawUpgradeStore();
+        return;
       case 'challenge':
         drawChallenge();
         return;
@@ -3203,7 +4278,8 @@
     // the last life lost: close in on the robot, up to twice the size
     if (game.zoom) {
       ctx.beginPath(); ctx.rect(OX, OY + 16, SCREEN_W, SCREEN_H - 16); ctx.clip();
-      const e = Math.min(1, game.zoom.t / 0.8), k = 1 + e * e * (3 - 2 * e); // eased in
+      const e = Math.min(1, game.zoom.t / 0.8);
+      const k = 1 + e * e * (3 - 2 * e);
       const half = SCREEN_W / (2 * k), halfH = (SCREEN_H - 16) / (2 * k);
       const death = game.hazardDeath;
       const focusX = death ? death.hx : player.x;
@@ -3221,7 +4297,10 @@
     if (game.endless) { ctx.beginPath(); ctx.rect(OX, OY + 16, SCREEN_W, SCREEN_H - 16); ctx.clip(); }
     ctx.translate(0, scroll);
     drawLevel();
+    drawWalls();
+    drawSwings();
     drawBolts();
+    if (game.threats) drawThreats();
     drawCrawlers();
     // the screen's edges join up: near one, the robot (and its ghost) also shows
     // coming in at the other
@@ -3241,18 +4320,41 @@
     }
     ctx.restore();
     drawHud();
-
-    const box = (rows, wide) => {
+    if (game.repair) drawBoltStoreCutaway(game.repair);
+    else if (game.state === 'play' && player.damagedLegs && !game.paused && !game.replay?.paused) {
+      let message = 'LEGS DAMAGED';
+      if (game.repair) message = 'REBUILD BAY  FITTING NEW LEGS';
+      else if (game.repairHold) message = 'CALLING REBUILD BAY ' + Math.floor(game.repairHold * 100 / REPAIR_HOLD) + '%';
+      else if (canCallForRepair() && game.run.rules >= 11) message = 'CROUCH + JUMP TO CALL  ' + game.crewBolts + '/' + REPAIR_COST;
+      else if (canCallForRepair()) message = game.crewBolts >= REPAIR_COST
+        ? 'HOLD UP TO REPAIR  ' + REPAIR_COST + ' BOLTS'
+        : 'HOLD UP TO CALL   BOLTS ' + game.crewBolts + '/' + REPAIR_COST;
+      else if (game.crewBolts < REPAIR_COST) message = 'LEGS DAMAGED  BOLTS ' + game.crewBolts + '/' + REPAIR_COST;
+      const w = (message.length + 2) * 8;
       ctx.fillStyle = C64[K.BLACK];
-      const w = wide ? 256 : 192;
-      ctx.fillRect(OX + (SCREEN_W - w) / 2, OY + rows[0] * 8 - 4, w, (rows[1] - rows[0] + 1) * 8 + 8);
+      ctx.fillRect(OX + (SCREEN_W - w) / 2, OY + 24 * 8 - 1, w, 8);
+      centre(message, 24, K.YELLOW);
+    }
+
+    const box = (rows, wide, frame) => {
+      ctx.fillStyle = C64[K.BLACK];
+      const w = wide ? 256 : 192, x = OX + (SCREEN_W - w) / 2, y = OY + rows[0] * 8 - 4, h = (rows[1] - rows[0] + 1) * 8 + 8;
+      ctx.fillRect(x, y, w, h);
+      if (frame === undefined) return;
+      // a two-pixel border, a pixel in from the edge, like a C64 window
+      ctx.fillStyle = C64[frame];
+      ctx.fillRect(x + 1, y + 1, w - 2, 2); ctx.fillRect(x + 1, y + h - 3, w - 2, 2);
+      ctx.fillRect(x + 1, y + 1, 2, h - 2); ctx.fillRect(x + w - 3, y + 1, 2, h - 2);
     };
     switch (game.state) {
       case 'intro':
         const teach = game.level === 1 && !game.replay && game.runsPlayed <= 3; // the first few runs: the controls
-        const bridge = game.lv.style === 'bridge' && !game.bolts[0].got;
+        // (rules 15: the bridge hint only on a player's first few bridge levels; a
+        // new hazard or enemy says what it is the first time it turns up)
+        const debut = introDebut();
+        const bridge = game.lv.style === 'bridge' && !game.bolts[0].got && !debut && (game.run.rules < 15 || bridgeHintsSeen() <= 3);
         const transfer = game.lv.name === 'TRANSFER SHIFT';
-        box([10, teach ? 18 : bridge || transfer ? 17 : game.ghost && !game.replay ? 16 : 15], true);
+        box([9.5, (teach ? 18 : bridge || transfer || debut ? 17 : game.ghost && !game.replay ? 16 : 15) + 0.5], true, K.LBLUE);
         if (teach) {
           const touch = document.body.classList.contains('touch');
           centre(touch ? 'STICK: MOVE   JUMP: JUMP' : 'ARROWS: MOVE   SPACE: JUMP', 17, K.LBLUE);
@@ -3262,13 +4364,22 @@
         centre(game.endless ? game.endless.hazard.intro : game.bonusStage ? 'BONUS STAGE!  ' + BONUS_TIME + ' SECONDS' : 'LEVEL ' + game.level, 11, K.YELLOW);
         centre(game.bonusStage ? 'GET EVERY BOLT FOR AN EXTRA LIFE' : game.lv.name, 12, K.ORANGE);
         centre(game.practice ? 'PRACTICE  ' + game.practice.label : game.run.daily ? 'DAILY RUN ' + game.run.code.slice(6) : 'RUN ' + game.run.code, 15, K.GREY);
-        centre(game.timer <= 0 && game.record && game.record.target === undefined ? 'CHECKING WORLD BEST' : 'GET READY', 13, Math.floor(game.time * 4) % 2 ? K.WHITE : K.LGREY);
+        centre(game.timer <= 0 && game.record && (game.record.target === undefined || game.weightsPending) ? 'CHECKING WORLD BEST' : 'GET READY', 13, Math.floor(game.time * 4) % 2 ? K.WHITE : K.LGREY);
         if (bridge) centre('CYAN BOLT OPENS THE BRIDGE', 17, K.CYAN);
-        if (transfer) centre('WAIT FOR THE MOVING LADDER', 17, K.CYAN);
+        if (transfer && !debut) centre('WAIT FOR THE MOVING LADDER', 17, K.CYAN);
+        if (debut) centre(debut, 17, Math.floor(game.time * 4) % 2 ? K.CYAN : K.WHITE);
         if (game.ghost && !game.replay) { centre('GHOST: ' + game.ghost.name + ' ' + pad(game.ghost.score, 6), 16, K.LGREY); }
         break;
       case 'clear':
-        box([11, 13]);
+        box([10.5, canFavourite() && !game.bonusStage ? 15.5 : 13.5], false, K.LBLUE);
+        if (canFavourite() && !game.bonusStage) {
+          // thumbs up and thumbs down, lit when chosen
+          const v = levelVote(), y = OY + 15 * 8, cx = OX + SCREEN_W / 2;
+          drawThumb(cx - 72, y, true, v > 0 ? K.LGREEN : K.GREY);
+          text(ctx, v > 0 ? 'LIKED!' : 'LIKE', cx - 60, y, v > 0 ? K.LGREEN : K.GREY);
+          text(ctx, v < 0 ? 'NOPE!' : 'NOPE', cx + 20, y, v < 0 ? K.LRED : K.GREY);
+          drawThumb(cx + 64, y, false, v < 0 ? K.LRED : K.GREY);
+        }
         if (game.bonusStage) {
           const allBolts = game.bonusStage.result === 'clear';
           centre(allBolts ? 'EVERY BOLT!' : "TIME'S UP", 11, K.YELLOW);
@@ -3279,38 +4390,83 @@
         }
         break;
       case 'replayEnd':
-        box([11, 12]);
+        box([10.5, 12.5], false, K.LBLUE);
         centre('END OF REPLAY', 11, K.YELLOW);
         break;
       case 'over': {
         const n = game.players.length;
-        box([9, 14 + n]);
-        centre('GAME OVER', 9, K.LRED);
+        const summary = game.run.rules >= 10 && !game.practice;
+        // the summary lists only what was used: the equipment bought as icons
+        const upgrades = game.upgrades;
+        const kit = summary ? [['shield', upgrades.shieldsBought || 0], ['boots', upgrades.bootsBought || 0], ['rotor', upgrades.rotorsBought || 0]].filter(([, k]) => k > 0) : [];
+        // (a row and a half apart, like the pause menu)
+        let row = 11.5 + n;
+        const next = () => (row += 1.5);
+        const kitRow = kit.length ? next() : null;
+        const salvageRow = summary && upgrades.livesSalvaged > 0 ? next() : null;
+        const boltsRow = summary ? next() : null;
+        game.favRow = canFavourite() && !game.summaryQuit ? Math.round(next()) : null;
+        const pressRow = row + 2;
+        box([8.5, pressRow + 0.5], true, K.LBLUE);
+        centre(summary ? 'RUN SUMMARY' : 'GAME OVER', 9, K.LRED);
         game.players.forEach((P, i) => centre((n > 1 ? 'PLAYER #' + (i + 1) + '  ' : '') + pad(P.score, 6) + (game.endless ? '  FLOORS ' + pad(game.endless.climbed, 3) : '  LEVEL ' + pad(P.level, 2)), 11 + i, n > 1 ? lookOf(i).body : K.WHITE));
-        if (game.timer <= 0 && Math.floor(game.time * 2) % 2 === 0) centre('PRESS FIRE', 13 + n, K.LGREEN);
+        if (kitRow !== null) {
+          const each = 36, x0 = OX + Math.floor((SCREEN_W - (kit.length * each - 10)) / 2);
+          kit.forEach(([kind, k], i) => {
+            const x = x0 + i * each;
+            window.Gfx.kitIcon(ctx, kind, x, OY + kitRow * 8, { level: kind === 'boots' ? Math.min(k, 3) : 1 });
+            text(ctx, 'X' + k, x + 10, OY + kitRow * 8, K.WHITE);
+          });
+        }
+        if (salvageRow !== null) centre('LIVES SALVAGED ' + upgrades.livesSalvaged, salvageRow, K.CYAN);
+        if (boltsRow !== null) centre('BOLTS LEFT ' + game.crewBolts, boltsRow, K.WHITE);
+        if (game.favRow !== null) {
+          const touch = document.body.classList.contains('touch');
+          centre(game.favRun ? '* RUN FAVOURITED *' : touch ? 'TAP HERE: FAVOURITE THIS RUN' : 'F: FAVOURITE THIS RUN', game.favRow, game.favRun ? K.LGREEN : K.GREY);
+        }
+        if (game.timer <= 0 && Math.floor(game.time * 2) % 2 === 0) centre('PRESS FIRE', pressRow, K.LGREEN);
         break;
       }
     }
+    if (watchingReplay() && game.replay.paused) {
+      box([10, 19], true);
+      centre('REPLAY PAUSED', 10, K.YELLOW);
+      centre('<  SPEED ' + REPLAY_RATES[game.replay.rate] + 'X  >', 13, K.LBLUE);
+      centre('RESUME', 15, K.WHITE);
+      centre('EXIT REPLAY', 17, K.LBLUE);
+      centre('P: RESUME   LEFT/RIGHT: SPEED', 19, K.GREY);
+    }
     if (game.paused && (game.state === 'play' || game.state === 'title')) {
-      const items = pauseItems(), last = 12 + items.length;
-      box([10, last + 1 + (game.run && game.state === 'play' ? 1 : 0)]);
+      const items = pauseItems(), last = pauseRow(items.length - 1) + 2;
+      const code = game.state === 'play' && game.run;
+      box([9.5, last + (code ? 1.5 : 0) + 0.5], true, K.LBLUE);
       centre('PAUSED', 10, K.WHITE);
       items.forEach((label, i) => {
-        const row = 12 + i;
+        const row = pauseRow(i);
         const sel = game.pauseSel === i;
         const str = (sel ? '> ' : '  ') + label + '  ';
         centre(str, row, sel ? K.YELLOW : K.GREY);
       });
-      centre('UP/DOWN: CHOOSE  FIRE: PICK', last, K.DGREY);
-      if (game.state === 'play' && game.run) centre(game.run.daily ? 'DAILY RUN ' + game.run.code.slice(6) : 'RUN ' + game.run.code, last + 1, K.GREY);
+      centre(document.body.classList.contains('touch') ? 'TAP TO PICK' : 'UP/DOWN: CHOOSE  FIRE: PICK', last, K.DGREY);
+      if (code) centre(game.run.daily ? 'DAILY RUN ' + game.run.code.slice(6) : 'RUN ' + game.run.code, last + 1.5, K.GREY);
     }
   }
 
   // ---------- loop ----------
   let last = performance.now(), acc = 0;
   const PLAYING = new Set(['intro', 'play', 'dying', 'clear', 'over', 'replayEnd']);
+  const MENUS = new Set(['upgradeStore', 'title', 'entry', 'scores', 'replays', 'practice', 'notes', 'replayCode', 'replayShare', 'challenge']);
+  let previousMenuState;
   function present() {
     drawResuming();
+    const inSubmenu = game.state !== 'title' && MENUS.has(game.state);
+    const wasInSubmenu = previousMenuState !== 'title' && MENUS.has(previousMenuState);
+    if (inSubmenu && !wasInSubmenu) {
+      if (previousMenuState !== 'title') startMenuTheme(Math.max(0, game.tune));
+      sound.setThemeEnding(true);
+    }
+    if (game.state === 'title' && previousMenuState !== 'title') sound.setThemeEnding(false);
+    previousMenuState = game.state;
     const playing = PLAYING.has(game.state);
     const w = playing ? SCREEN_W : CANVAS_W, h = playing ? SCREEN_H : CANVAS_H;
     // Blow the picture up by a whole number first, so the browser's own scaling to the
@@ -3325,30 +4481,61 @@
       clock: game.time,
       state: game.state,
       bolts: game.crewBolts,
-      transfers: game.crewTransfers.map((time) => game.time - time).filter((age) => age < 3.25),
+      transfers: game.crewTransfers.map((t) => ({ age: game.time - t.time, built: t.built })).filter((t) => t.age < 3.25),
+      lifeBolts: LIFE_BOLTS,
+      // (rules 15: a rotor shows as fitted with its glides left; spares wait in the Bot Bay)
+      kit: game.run?.rules >= 15
+        ? { shields: game.upgrades?.shields || 0, boots: game.upgrades?.boots || 0, rotor: game.upgrades?.rotor > 0 ? 1 : 0, glides: game.upgrades?.rotor || 0, guard: game.shieldGrace > 0, spare: game.upgrades?.spare }
+        : { shields: game.upgrades?.shields || 0, boots: game.upgrades?.boots || 0, rotor: game.upgrades?.rotor || 0, guard: game.shieldGrace > 0 },
+      forecast: game.fallForecast,
+      pose: Player.pose(player),
+      feed: { source: canvas, x: OX + player.x, y: OY + player.y - 6 + (game.endless ? Math.round(game.endless.scroll) : 0) },
+      playerState: player.state,
       lives: game.lives,
       look: myLook(),
       lifeFlash: game.lifeFlash > 0,
       assembly: player.state === 'arrive' ? player.arriveClock / Player.ARRIVE_FRAMES : null,
+      inbound: botInbound() === null ? null : botInbound() - INBOUND_AFTER,
+      newBot: game.newBot && player.state === 'arrive',
+      flying: game.newBot && player.state === 'arrive' && game.state === 'play' ? flyingParts() : null,
+      repairing: game.repair?.stage === 'install',
       rebuilding: (game.state === 'dying' && game.lives > 0) || player.state === 'arrive',
       x: player.x,
       height: SCREEN_H - player.y + (game.endless ? game.endless.risen * TILE : (game.level - 1) * SCREEN_H),
-    } : game.state === 'title' ? { menu: true, clock: game.titleTime } : null);
+    } : MENUS.has(game.state) ? { menu: true, clock: game.time } : null);
     if (playing) vctx.drawImage(canvas, OX, OY, SCREEN_W, SCREEN_H, 0, 0, w * k, h * k);
     else vctx.drawImage(canvas, 0, 0, w * k, h * k);
   }
   function frame(now) {
     acc += Math.min(0.1, (now - last) / 1000);
     last = now;
-    // watching a replay: holding fire runs it at four times the speed
-    const fast = game.replay && input.fire() ? 4 : 1;
+    const rate = replayRate();
+    sound.setReplayRate(rate);
+    const fast = game.replay?.paused ? 1 : rate;
     if (game.replay && game.replay.resume) {
       // continuing a saved run: race through its inputs, about 12ms of work a frame
       const t0 = performance.now();
       while (game.replay && game.replay.resume && performance.now() - t0 < 12) update(STEP);
       acc = 0;
     }
-    while (acc >= STEP) { for (let k = 0; k < fast; k++) update(STEP); acc -= STEP; }
+    // watching a favourite level: race silently through the run up to it
+    const skipping = () => game.replay && game.replay.skipTo && game.level < game.replay.skipTo && game.state !== 'replayEnd';
+    if (skipping()) {
+      const t0 = performance.now();
+      sound.hush = true;
+      while (skipping() && performance.now() - t0 < 12) update(STEP);
+      if (!skipping()) { sound.hush = false; if (game.replay) game.replay.skipTo = 0; }
+      acc = 0;
+    }
+    while (acc >= STEP) {
+      const replay = game.replay;
+      for (let k = 0; k < fast; k++) {
+        update(STEP);
+        if (game.replay !== replay || game.replay?.paused) break;
+      }
+      acc -= STEP;
+    }
+    if (game.state === 'title') syncTitleTime();
     draw();
     present();
     requestAnimationFrame(frame);

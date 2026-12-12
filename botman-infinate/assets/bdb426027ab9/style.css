@@ -29,34 +29,33 @@ main {
 
 body.boss #crew { visibility: hidden; }
 
-/* The picture is enlarged by whole numbers in the canvas, then smoothed down to the window. */
+/* Present the emulated picture in a 4:3 viewport, including the boot screens. */
 #game {
   position: relative;
-  width: min(100vw, calc(100vh * 384 / 272), 1152px);
-  aspect-ratio: 384 / 272;
+  width: min(100vw, calc(100dvh * 4 / 3));
+  height: auto;
+  aspect-ratio: 4 / 3;
   image-rendering: auto;
   touch-action: none;
 }
 
-/* During play the border goes and the 320x200 screen fills the space. */
+/* Keep a narrow margin for the title in play. */
 body.playing #game {
-  width: min(100vw, calc(100vh * 320 / 200), 1280px);
-  aspect-ratio: 320 / 200;
+  width: min(100vw, calc((100dvh - 36px) * 4 / 3));
   box-shadow: 0 0 0 2px #253c4d, 0 0 0 5px #111d2a, 0 0 24px #030810;
 }
 
-@media (min-width: 1100px) {
-  body.playing:not(.touch) #game {
-    width: min(calc(100vw - 272px), calc(100vh * 320 / 200), 1280px);
-  }
-}
+/* On a desktop in play, the game sits on the left and the crew's rooms stack in a
+   column on the right (drawn on #crew), for a landscape layout. */
+body.playing:not(.touch) main { box-sizing: border-box; padding-right: var(--bays, 250px); }
+body.playing:not(.touch) #game { width: min(calc(100vw - var(--bays, 250px) - 16px), calc((100dvh - 36px) * 4 / 3)); }
 
 /* Touch controls appear after the first touch, so mouse and keyboard players never see them. */
 .controls { display: none; }
 
 body.touch main { gap: 8px; min-height: 100dvh; }
-body.touch #game { width: min(100vw, 1152px); }
-body.touch.playing #game { width: min(100vw, 1280px); }
+/* (the same size in play and in the menus, so the controls never move) */
+body.touch #game { width: min(100vw, calc((100dvh - 236px) * 4 / 3)); }
 body.touch .controls {
   position: relative;
   display: flex;
@@ -99,11 +98,9 @@ body.touch .controls {
   border-radius: 50%;
   background: #880000;
   border: 4px solid #ff7777;
-  color: #fff;
-  font: bold 20px monospace;
   touch-action: none;
 }
-.fire.down { background: #ff7777; color: #000; }
+.fire.down { background: #ff7777; }
 
 /* Pause and boss buttons in the corner during play (keys: P or Esc, and B). */
 .playbtns { display: none; }
@@ -157,26 +154,55 @@ body.boss #game, body.boss .controls, body.boss .playbtns { visibility: hidden; 
 .sheet thead th, .sheet tbody th { background: #f1f1f1; color: #555; font-weight: normal; min-width: 30px; text-align: center; }
 .sheet td.sel { outline: 2px solid #1a73e8; outline-offset: -2px; }
 
+/* Portrait phones in play: the picture and the controls sit at the bottom, leaving
+   the space above for the crew's rooms (drawn on #crew). */
+@media (orientation: portrait) {
+  /* (on every screen, not only in play, so the controls stay put) */
+  body.touch main { justify-content: flex-end; }
+  body.touch .controls { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  /* a margin either side, so the picture's frame shows */
+  body.touch #game { width: min(calc(100vw - 16px), calc((100dvh - 236px) * 4 / 3)); }
+  /* pause (or BACK, in the menus) in the top-left corner and boss in the
+     top-right, the title between */
+  body.touch .playbtns {
+    left: max(8px, env(safe-area-inset-left));
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  body.touch .playbtns button { pointer-events: auto; }
+}
+
 /* Landscape phones: the controls float over the black space beside the picture. */
 @media (orientation: landscape) and (max-height: 600px) {
   /* Landscape phones: the picture leaves a column free on each side, the stick in
      the left one and JUMP in the right, so nothing covers the game. */
-  body.touch #game { height: auto; width: min(calc(100vh * 384 / 272), calc(100vw - 280px)); }
-  body.touch.playing #game { width: min(calc(100vh * 320 / 200), calc(100vw - 280px)); }
+  /* no title in landscape: the picture uses nearly the full height, centred,
+     with a few pixels to spare so the score line isn't clipped at the top
+     (the same in the menus, so nothing moves) */
+  body.touch #game { width: min(calc((100dvh - 12px) * 4 / 3), calc(100vw - 280px)); }
+  /* the pause button in the top-left corner, boss in the top-right, so the rooms
+     down either side start at the same height */
+  body.touch .playbtns {
+    left: max(8px, env(safe-area-inset-left));
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  body.touch .playbtns button { pointer-events: auto; }
   body.touch .controls {
     position: fixed;
     inset: 0;
     max-width: none;
     display: flex;
-    align-items: center;
+    /* in the bottom corners, leaving the space above them for the crew's rooms */
+    align-items: flex-end;
     justify-content: space-between;
-    padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+    padding: 0 max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
     pointer-events: none;
   }
   body.touch .stick, body.touch .fire { pointer-events: auto; opacity: 0.85; }
   body.touch .stick { width: 112px; height: 112px; }
   body.touch .knob { width: 48px; height: 48px; margin: -24px 0 0 -24px; }
-  body.touch .fire { width: 96px; height: 96px; font-size: 16px; }
+  body.touch .fire { width: 96px; height: 96px; }
 }
 
 body.touch.ontitle .backbtn { display: none; }

@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Botman Infinite: play stats</title>
+  <meta name="botman-legacy" content="redirect">
+  <link rel="canonical" href="https://wiegerthefarmer.github.io/botman-infinite/stats.html">
+  <script>
+    // An old address of Botman Infinite (the repository was renamed). Once the
+    // game answers at its own address, go straight there, keeping any ?query and
+    // #fragment; until then this copy plays here, with the same saves and scores.
+    (async () => {
+      const tries = ['https://wiegerthefarmer.github.io/botman-infinite/stats.html', 'https://wiegerthefarmer.github.io/botman-infinate/stats.html'];
+      for (const url of tries) {
+        const target = new URL(url);
+        if (target.pathname === location.pathname) continue;
+        target.search = location.search;
+        target.hash = location.hash;
+        try {
+          const response = await fetch(target, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+          if (!response.ok || new URL(response.url).pathname !== target.pathname) continue;
+          const text = await response.text();
+          // (the real page, not another of these forwarding copies)
+          if (text.includes('id="st-styles"') && !text.includes('name="botman-legacy"')) { location.replace(target.href); return; }
+        } catch (e) { /* not there yet: try the next, or stay */ }
+      }
+    })();
+  </script>
+<style>
+  :root { --bg: #0a0e16; --card: #10151f; --line: #222b3a; --ink: #e6ebf2; --dim: #8c98ab; --like: #3b9cff; --nope: #d9702a; }
+  * { box-sizing: border-box; }
+  .st { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  .st-wrap { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  .st h1 { font: 700 20px ui-monospace, Menlo, monospace; letter-spacing: 1px; margin: 4px 0 2px; color: #eeee77; }
+  .st h2 { font: 600 15px system-ui, sans-serif; margin: 0 0 10px; }
+  .st-sub { color: var(--dim); margin: 0 0 14px; font-size: 13px; }
+  .st-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .st-filters select, .st-filters button { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; }
+  .st-filters button { cursor: pointer; }
+  .st-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .st-tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .st-tile b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; }
+  .st-tile span { color: var(--dim); font-size: 12px; }
+  .st-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+  .st-card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 12px; overflow-x: auto; }
+  .st-note { color: var(--dim); font-size: 12px; margin: 8px 0 0; }
+  .st table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  .st th, .st td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  .st th { color: var(--dim); font-weight: 500; font-size: 12px; cursor: pointer; user-select: none; }
+  .st th:first-child, .st td:first-child { text-align: left; }
+  .st tr.st-pic td:first-child { padding-left: 22px; color: var(--dim); }
+  .st-bars { display: grid; gap: 6px; }
+  .st-bar { display: grid; grid-template-columns: 110px 1fr 48px; align-items: center; gap: 8px; font-size: 13px; }
+  .st-bar .lab { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+  .st-bar .val { text-align: right; font-variant-numeric: tabular-nums; }
+  .st-bar .track { height: 14px; position: relative; }
+  .st-bar .fill { height: 100%; background: var(--like); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .st-net { display: inline-flex; width: 80px; height: 10px; vertical-align: middle; }
+  .st-net i { display: block; height: 100%; }
+  .st-net .l { margin-left: auto; background: var(--nope); border-radius: 4px 0 0 4px; }
+  .st-net .r { background: var(--like); border-radius: 0 4px 4px 0; }
+  .st-net .half { width: 50%; display: flex; }
+  .st-net .mid { width: 1px; background: var(--dim); }
+  .st-key { display: inline-flex; align-items: center; gap: 4px; margin-right: 12px; }
+  .st-key i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .st-tip { position: fixed; pointer-events: none; background: #1c2433; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 12px; display: none; z-index: 9; max-width: 260px; }
+  .st-status { color: var(--dim); }
+</style>
+</head>
+<body class="st">
+<div class="st-wrap">
+  <h1>BOTMAN INFINITE: PLAY STATS</h1>
+  <p class="st-sub">Every finished run (game over, resigned, quit or saved), from the game's world database. Replays, practice and endless runs aren't counted. Votes are the thumbs on LEVEL CLEAR.</p>
+  <div class="st-filters">
+    <label>Period <select id="st-period"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="0">All time</option></select></label>
+    <label>Rules <select id="st-rules"><option value="">All</option></select></label>
+    <label>Device <select id="st-device"><option value="">All</option><option value="touch">Phone or tablet</option><option value="desk">Keyboard</option></select></label>
+    <button id="st-reload" type="button">Reload</button>
+    <span class="st-status" id="st-status">Loading…</span>
+  </div>
+  <div class="st-tiles" id="st-tiles"></div>
+  <div class="st-card" id="st-styles-card">
+    <h2>Styles: liked, played, how hard</h2>
+    <div class="st-note"><span class="st-key"><i style="background:var(--like)"></i>more liked</span><span class="st-key"><i style="background:var(--nope)"></i>more disliked</span> Click a column to sort. Pictures are listed under their style.</div>
+    <table id="st-styles"></table>
+  </div>
+  <div class="st-grid">
+    <div class="st-card"><h2>How far runs get (level reached)</h2><div class="st-bars" id="st-reach"></div></div>
+    <div class="st-card"><h2>What takes lives</h2><div class="st-bars" id="st-deaths"></div></div>
+    <div class="st-card"><h2>Bolt Store buys</h2><div class="st-bars" id="st-buys"></div><p class="st-note">A trailing + is a spare bought for the next bot.</p></div>
+    <div class="st-card"><h2>How runs end</h2><div class="st-bars" id="st-ends"></div></div>
+  </div>
+  <div class="st-card"><h2>Recent runs</h2><table id="st-recent"></table></div>
+</div>
+<div class="st-tip" id="st-tip"></div>
+<script src="assets/bdb426027ab9/src/online-config.js"></script>
+<script>
+(function () {
+  'use strict';
+  const cfg = window.BOTMAN_ONLINE || {};
+  const base = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents`;
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+  const tip = $('st-tip');
+  const showTip = (e, text) => { tip.textContent = text; tip.style.display = 'block'; tip.style.left = Math.min(innerWidth - 270, e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; };
+  const hideTip = () => { tip.style.display = 'none'; };
+  const hover = (node, text) => { node.addEventListener('pointermove', (e) => showTip(e, text)); node.addEventListener('pointerleave', hideTip); };
+
+  function plain(fields) {
+    const out = {};
+    for (const [k, v] of Object.entries(fields || {})) {
+      out[k] = 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'booleanValue' in v ? v.booleanValue
+        : 'doubleValue' in v ? v.doubleValue : 'timestampValue' in v ? Date.parse(v.timestampValue) : null;
+    }
+    return out;
+  }
+  async function load(days) {
+    const where = days ? { fieldFilter: { field: { fieldPath: 'created' }, op: 'GREATER_THAN_OR_EQUAL', value: { timestampValue: new Date(Date.now() - days * 864e5).toISOString() } } } : undefined;
+    const q = { structuredQuery: { from: [{ collectionId: 'plays' }], ...(where ? { where } : {}), orderBy: [{ field: { fieldPath: 'created' }, direction: 'DESCENDING' }], limit: 3000 } };
+    const res = await fetch(`${base}:runQuery?key=${encodeURIComponent(cfg.apiKey)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(q) });
+    if (!res.ok) throw new Error('the database answered ' + res.status);
+    const rows = await res.json();
+    return rows.filter((r) => r.document).map((r) => {
+      const p = plain(r.document.fields);
+      let levels = [], buys = [];
+      try { levels = JSON.parse(p.levels || '[]'); } catch (e) { /* bad record */ }
+      try { buys = JSON.parse(p.buys || '[]'); } catch (e) { /* bad record */ }
+      return { ...p, levels: Array.isArray(levels) ? levels : [], buys: Array.isArray(buys) ? buys : [] };
+    });
+  }
+
+  let all = [];
+  const fmtTime = (s) => (s >= 60 ? Math.floor(s / 60) + 'm ' + String(Math.round(s % 60)).padStart(2, '0') + 's' : Math.round(s) + 's');
+  const pct = (a, b) => (b ? Math.round((100 * a) / b) + '%' : '—');
+  const avg = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : 0);
+
+  function bars(id, items, unit) {
+    const box = $(id); box.replaceChildren();
+    if (!items.length) { box.append(el('div', 'Nothing yet.', 'st-note')); return; }
+    const top = Math.max(...items.map((i) => i.n));
+    for (const it of items) {
+      const row = el('div', undefined, 'st-bar');
+      const track = el('div', undefined, 'track'), fill = el('div', undefined, 'fill');
+      fill.style.width = ((100 * it.n) / top) + '%';
+      track.append(fill);
+      row.append(el('div', it.label, 'lab'), track, el('div', String(it.n), 'val'));
+      hover(row, `${it.label}: ${it.n} ${unit}${it.extra ? ' · ' + it.extra : ''}`);
+      box.append(row);
+    }
+  }
+
+  function netBar(up, down) {
+    const wrap = el('span', undefined, 'st-net'), left = el('span', undefined, 'half'), right = el('span', undefined, 'half');
+    const total = up + down, net = up - down;
+    const l = el('i', undefined, 'l'), r = el('i', undefined, 'r');
+    l.style.width = net < 0 && total ? (50 * -net) / total * 2 + '%' : '0';
+    r.style.width = net > 0 && total ? (50 * net) / total * 2 + '%' : '0';
+    left.append(l); right.append(r);
+    wrap.append(left, el('i', undefined, 'mid'), right);
+    return wrap;
+  }
+
+  let sortKey = 'played', sortDir = -1;
+  function styleTable(levels) {
+    const groups = new Map();
+    const add = (key, pic, l) => {
+      if (!groups.has(key)) groups.set(key, { key, pic, played: 0, cleared: 0, times: [], lost: 0, up: 0, down: 0, kids: new Map() });
+      const g = groups.get(key);
+      g.played++; if (l.done) { g.cleared++; g.times.push(l.t); }
+      g.lost += l.lost || 0; if (l.v > 0) g.up++; if (l.v < 0) g.down++;
+      return g;
+    };
+    for (const l of levels) {
+      const g = add(l.s || '?', false, l);
+      if (l.p) {
+        if (!g.kids.has(l.p)) g.kids.set(l.p, { key: l.p, pic: true, played: 0, cleared: 0, times: [], lost: 0, up: 0, down: 0 });
+        const k = g.kids.get(l.p);
+        k.played++; if (l.done) { k.cleared++; k.times.push(l.t); } k.lost += l.lost || 0; if (l.v > 0) k.up++; if (l.v < 0) k.down++;
+      }
+    }
+    const cols = [
+      ['Style', (g) => g.key], ['👍', (g) => g.up], ['👎', (g) => g.down], ['Liked', (g) => (g.up + g.down ? (g.up - g.down) / (g.up + g.down) : 0), null],
+      ['Played', (g) => g.played], ['Cleared', (g) => (g.played ? g.cleared / g.played : 0), (g) => pct(g.cleared, g.played)],
+      ['Avg clear time', (g) => avg(g.times), (g) => (g.times.length ? fmtTime(avg(g.times)) : '—')],
+      ['Lives lost / play', (g) => (g.played ? g.lost / g.played : 0), (g) => (g.played ? (g.lost / g.played).toFixed(2) : '—')],
+    ];
+    const table = $('st-styles'); table.replaceChildren();
+    const head = el('tr');
+    cols.forEach(([name, val], i) => {
+      const th = el('th', name + (sortKey === name ? (sortDir < 0 ? ' ▾' : ' ▴') : ''));
+      th.addEventListener('click', () => { if (sortKey === name) sortDir = -sortDir; else { sortKey = name; sortDir = name === 'Style' ? 1 : -1; } render(); });
+      head.append(th);
+    });
+    table.append(head);
+    const col = cols.find(([n]) => n === sortKey) || cols[4];
+    const order = (list) => list.sort((a, b) => { const x = col[1](a), y = col[1](b); return (x < y ? -1 : x > y ? 1 : 0) * sortDir || b.played - a.played; });
+    const row = (g, isPic) => {
+      const tr = el('tr', undefined, isPic ? 'st-pic' : '');
+      cols.forEach(([name, val, show]) => {
+        const td = el('td');
+        if (name === 'Liked') td.append(netBar(g.up, g.down));
+        else td.textContent = show ? show(g) : String(val(g));
+        tr.append(td);
+      });
+      hover(tr, `${g.key}: ${g.played} played, ${pct(g.cleared, g.played)} cleared, ${g.up} 👍 ${g.down} 👎`);
+      table.append(tr);
+    };
+    if (!groups.size) { const tr = el('tr'); const td = el('td', 'No levels in this period yet.'); td.colSpan = cols.length; tr.append(td); table.append(tr); return; }
+    for (const g of order([...groups.values()])) {
+      row(g, false);
+      for (const k of order([...g.kids.values()])) row(k, true);
+    }
+  }
+
+  function render() {
+    const rules = $('st-rules').value, device = $('st-device').value;
+    const runs = all.filter((r) => (!rules || String(r.rules) === rules) && (!device || (device === 'touch') === !!r.touch));
+    const levels = runs.flatMap((r) => r.levels.filter((l) => l && l.s));
+    const names = new Set(runs.map((r) => r.name).filter(Boolean));
+    const tiles = [
+      [runs.length, 'runs'], [names.size, 'players (by initials)'],
+      [runs.length ? fmtTime(avg(runs.map((r) => r.secs || 0))) : '—', 'average play time a run'],
+      [runs.length ? avg(runs.map((r) => r.level || 1)).toFixed(1) : '—', 'average level reached'],
+      [levels.length, 'levels played'],
+      [pct(runs.filter((r) => r.touch).length, runs.length), 'on a phone or tablet'],
+    ];
+    $('st-tiles').replaceChildren(...tiles.map(([v, l]) => { const t = el('div', undefined, 'st-tile'); t.append(el('b', String(v)), el('span', l)); return t; }));
+    styleTable(levels);
+
+    const bins = [[1, 5], [6, 10], [11, 15], [16, 20], [21, 30], [31, 40], [41, 60], [61, 9999]];
+    bars('st-reach', bins.map(([a, b]) => ({ label: b > 999 ? a + '+' : a + '–' + b, n: runs.filter((r) => (r.level || 1) >= a && (r.level || 1) <= b).length })).filter((b, i, list) => b.n || list.slice(i).some((x) => x.n)), 'runs');
+    const deaths = new Map();
+    for (const l of levels) for (const d of l.d || []) { const e = deaths.get(d) || { n: 0, styles: new Map() }; e.n++; e.styles.set(l.s, (e.styles.get(l.s) || 0) + 1); deaths.set(d, e); }
+    bars('st-deaths', [...deaths].map(([label, e]) => ({ label, n: e.n, extra: 'most on ' + [...e.styles].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([s, n]) => s + ' (' + n + ')').join(', ') })).sort((a, b) => b.n - a.n), 'lives');
+    const buys = new Map();
+    for (const r of runs) for (const [lvl, item] of r.buys) { const e = buys.get(item) || { n: 0, at: [] }; e.n++; e.at.push(lvl); buys.set(item, e); }
+    bars('st-buys', [...buys].map(([label, e]) => ({ label, n: e.n, extra: 'on average after level ' + avg(e.at).toFixed(1) })).sort((a, b) => b.n - a.n), 'bought');
+    const ends = new Map();
+    for (const r of runs) ends.set(r.ended, (ends.get(r.ended) || 0) + 1);
+    const endName = { over: 'game over', resign: 'resigned', quit: 'quit', saved: 'saved to finish later' };
+    bars('st-ends', [...ends].map(([k, n]) => ({ label: endName[k] || k, n })).sort((a, b) => b.n - a.n), 'runs');
+
+    const recent = $('st-recent'); recent.replaceChildren();
+    const head = el('tr');
+    for (const h of ['When', 'Who', 'Run', 'Rules', 'Level', 'Score', 'Play time', 'Ended']) head.append(el('th', h));
+    recent.append(head);
+    for (const r of runs.slice(0, 25)) {
+      const tr = el('tr');
+      for (const v of [new Date(r.created).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), r.name || '—', r.code, r.rules, r.level, r.score, fmtTime(r.secs || 0), endName[r.ended] || r.ended]) tr.append(el('td', String(v)));
+      recent.append(tr);
+    }
+  }
+
+  async function reload() {
+    $('st-status').textContent = 'Loading…';
+    try {
+      all = await load(Number($('st-period').value));
+      const rules = [...new Set(all.map((r) => r.rules))].sort((a, b) => b - a), sel = $('st-rules'), was = sel.value;
+      sel.replaceChildren(el('option', 'All'), ...rules.map((r) => { const o = el('option', String(r)); o.value = String(r); return o; }));
+      sel.firstChild.value = '';
+      if (rules.map(String).includes(was)) sel.value = was;
+      $('st-status').textContent = `${all.length} runs · loaded ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      render();
+    } catch (e) {
+      $('st-status').textContent = 'Couldn’t load: ' + e.message;
+    }
+  }
+  $('st-period').addEventListener('change', reload);
+  $('st-rules').addEventListener('change', render);
+  $('st-device').addEventListener('change', render);
+  $('st-reload').addEventListener('click', reload);
+  reload();
+})();
+</script>
+</body>
+</html>

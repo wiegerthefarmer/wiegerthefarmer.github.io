@@ -29,6 +29,7 @@
   const BOUNCE_DY = [-2, -2, 0, 0, 2, 2];
   const SPIN_FALL = 4;
   const BOUNCE_DIRS = [1, 0, 1, -1]; // measured order of sideways kicks, times facing
+  const JUMP_APEX = -JUMP_DY.reduce((low, dy, i) => Math.min(low, JUMP_DY.slice(0, i + 1).reduce((a, b) => a + b, 0)), 0); // 12px
   const JUMP_SINK = 6;       // steps of extra sinking after the arc, before free fall
   const LEDGE_BAND = 12;     // within this many pixels under a floor, you can climb up onto it
   const LIE_FRAMES = 156;    // lying dazed while the death song plays (about 2.6 seconds)
@@ -39,6 +40,10 @@
   const POWER_UP = ASSEMBLED + 16;   // eyes flash until here
   const ARRIVE_FRAMES = POWER_UP + 26; // then arms raised in a cheer, then control returns
   const LETHAL_FALL = 44;    // free fall in pixels: one floor (40px) is survivable, two are not
+  const MAX_INJURY_FALL = 64;
+  const MAX_INJURY_FALL_V12 = 56;
+  const SAFE_FALL_V12 = 40; // rules 12: exactly one floor, measured from the highest point
+  const safeFall = (rules) => (rules >= 12 ? SAFE_FALL_V12 : LETHAL_FALL);
   const PW = 8, PH = 12;     // hitbox
 
   function create(x, y, face, arriving) {
@@ -46,7 +51,7 @@
       x, y, face: face || 1, state: arriving ? 'arrive' : 'stand', arriveClock: 0,
       phase: null, phaseStep: 0, bounces: 0, bounceDir: 0, finalBounce: false, lastBounceRow: -1,
       stepClock: 0, fallClock: 0, fireLatch: false, tapX: 0, tapY: 0,
-      walkPhase: 0, climbPhase: 0, ladder: null,
+      walkPhase: 0, climbPhase: 0, ladder: null, damagedLegs: false, limpStep: 0,
       jumpStep: 0, jumpDir: 0, fallDist: 0,
       lieStep: 0, lieFrame: 0, rot: 0,
     };
@@ -68,7 +73,7 @@
     for (const l of env.ladders) {
       const cx = l.x * env.TILE + env.TILE / 2;
       // Lifts and chains hang in open space: you can grab them from the girder tile beside them.
-      if (Math.abs(x - cx) > (l.lift || l.rope ? env.TILE : STEP_X)) continue;
+      if (Math.abs(x - cx) > (l.docks ? env.TILE + STEP_X : l.lift || l.rope ? env.TILE : STEP_X)) continue;
       if ((l.rope && dir > 0) || (l.pole && dir < 0)) continue;
       const top = l.top * env.TILE, bot = l.bottom * env.TILE;
       const reach = l.rope ? 16 : 0;
@@ -85,11 +90,11 @@
   // until it's on the way down again (falling), so hopping off a ladder or a lift
   // and landing back on it works. Poles are only for sliding down, so a jump up
   // doesn't grab one.
-  function ladderAt(env, x, y, sideways, falling, left) {
+  function ladderAt(env, x, y, sideways, falling, left, sideReach = 0) {
     for (const l of env.ladders) {
       if (!sideways && !l.rope && (l.pole || (l === left && !falling))) continue;
       const reach = l.rope ? PH : 0;
-      const near = l.rope || !sideways ? STEP_X : 0;
+      const near = l.rope || !sideways ? STEP_X : sideReach;
       if (Math.abs(l.x * env.TILE + env.TILE / 2 - x) <= near &&
           y >= l.top * env.TILE && y <= l.bottom * env.TILE + reach) return l;
     }
@@ -102,22 +107,62 @@
     if (env.rules !== undefined && env.rules < 2) return null; // rules 1: only by pressing up or down
     for (const l of env.ladders) {
       if (!l.lift || l === not) continue;
-      if (Math.abs(l.x * env.TILE + env.TILE / 2 - x) <= env.TILE && y >= l.top * env.TILE - 6 && y <= l.bottom * env.TILE + 6) return l;
+      if (Math.abs(l.x * env.TILE + env.TILE / 2 - x) <= env.TILE + (l.docks ? STEP_X : 0) && y >= l.top * env.TILE - 6 && y <= l.bottom * env.TILE + 6) return l;
     }
     return null;
   }
   function grabLift(p, l, env, ev) {
-    p.state = 'climb'; p.ladder = l; p.fireLatch = false;
+    p.state = 'climb'; p.ladder = l; p.fireLatch = false; p.climbDown = false;
     p.x = l.x * env.TILE + env.TILE / 2;
     p.y = Math.max(l.top * env.TILE, Math.min(l.bottom * env.TILE, p.y));
     ev.push('catch');
   }
 
+  // A swinging rope (rules 13) hangs from the girder above a wide gap. Its end swings
+  // like a pendulum on the level's clock: moveSwing puts it where it is this frame.
+  const SWING_REACH = 7, SWING_REACH_Y = 11; // generous: grabbing a rope should feel good
+  function moveSwing(s, frame) {
+    const a = (2 * Math.PI * (frame + s.phase)) / s.period;
+    const angle = s.amp * Math.sin(a);
+    s.ex = s.ax + s.len * Math.sin(angle);
+    s.ey = s.ay + s.len * Math.cos(angle);
+    s.vx = s.amp * Math.cos(a); // which way (and how hard) it's swinging
+  }
+  function swingAt(env, p) {
+    for (const s of env.swings) {
+      if (s === p.leftSwing && p.state === 'jump' && p.jumpStep < 10) continue; // just let go of it
+      if (s.ex === undefined) continue;
+      if (Math.abs(s.ex - p.x) <= SWING_REACH && Math.abs(s.ey - (p.y - PH)) <= SWING_REACH_Y) return s;
+    }
+    return null;
+  }
+  function grabSwing(p, s, ev) {
+    p.state = 'swing'; p.swing = s; p.ladder = null; p.fireLatch = false;
+    p.fallDist = 0; p.leftSwing = null;
+    p.x = s.ex; p.y = s.ey + PH;
+    ev.push('catch');
+  }
+
+  function catchDuringFall(p, inp, env, ev) {
+    if (!(env.rules >= 10) || !inp.up) return false;
+    if (env.rules >= 11 && p.state === 'tumble' && p.tumbleCause !== 'fall') return false;
+    const ladder = liftAt(env, p.x, p.y) || ladderAt(env, p.x, p.y, false, true);
+    if (!ladder) return false;
+    const tumbling = p.state === 'tumble';
+    grabLift(p, ladder, env, ev);
+    p.phase = null; p.rot = 0; p.fallDist = 0;
+    if (tumbling) ev.push('rescued');
+    return true;
+  }
+
   // The left and right edges of the screen join up, like a tunnel: walking (or
   // jumping) off one side brings the robot in at the other. Only a tumbling robot
   // still bounces off the sides (clampX).
+  // (rules 15: a walled level's edges stop it instead, WALL px in from each side)
+  const WALL = 3;
   function wrapX(env, x) {
     const w = env.W * env.TILE;
+    if (env.walls) return Math.max(WALL + PW / 2, Math.min(w - WALL - PW / 2, x));
     return ((x % w) + w) % w;
   }
   // Four steps to a stride: one leg out, passing, the other out, passing.
@@ -138,12 +183,12 @@
   }
 
   function startJump(p, dir) {
-    p.state = 'jump'; p.jumpStep = 0; p.jumpDir = dir; p.leftLadder = p.ladder; p.ladder = null;
+    p.state = 'jump'; p.jumpFrom = p.jumpTop = p.y; p.fallDist = 0; p.jumpStep = 0; p.jumpDir = dir; p.leftLadder = p.ladder; p.ladder = null;
     if (dir) p.face = dir;
   }
 
-  function startFall(p) {
-    p.state = 'fall'; p.fallDist = 0; p.fallClock = 0; p.ladder = null;
+  function startFall(p, distance = 0) {
+    p.state = 'fall'; p.fallDist = distance; p.fallClock = 0; p.ladder = null;
   }
 
   function alive(p) {
@@ -153,10 +198,36 @@
   // Shot, or landed too hard: the tumble starts with a bounce where it stands.
   function kill(p, cause) {
     if (!alive(p)) return false;
-    p.state = 'tumble'; p.fallClock = 0; p.ladder = null; p.rot = 0;
+    p.state = 'tumble'; p.tumbleCause = cause; p.fallClock = 0; p.ladder = null; p.rot = 0; p.airTumble = false;
     p.bounces = 0; p.lastBounceRow = p.y % 8 === 0 ? p.y / 8 : -1;
     startBounce(p, false);
     return true;
+  }
+
+  function resolveFall(p, env, ev, land, distance, rotor = false) {
+    const injuryLimit = env.rules >= 12 ? MAX_INJURY_FALL_V12 : MAX_INJURY_FALL;
+    if (land >= 0) {
+      p.y = land;
+      if (distance <= safeFall(env.rules)) {
+        p.state = 'stand'; p.rotorLanding = rotor;
+        if (env.rules >= 12) p.fireLatch = false;
+        ev.push('land');
+      } else if (env.rules >= 10 && !env.bonus && distance <= injuryLimit && !p.damagedLegs) {
+        p.damagedLegs = true;
+        p.limpStep = 0;
+        p.state = 'stand';
+        ev.push('injured');
+      } else { kill(p, 'fall'); ev.push('died'); }
+      return true;
+    }
+    if (env.rules >= 12 && distance > injuryLimit) {
+      kill(p, 'fall');
+      p.phase = 'spin'; p.phaseStep = 0; p.bounces = 0;
+      p.airTumble = true; // rules 12: it keeps tumbling head over heels all the way down
+      ev.push('died');
+      return true;
+    }
+    return false;
   }
 
   function startBounce(p, final) {
@@ -171,11 +242,20 @@
     if (inp.firePressed) p.fireLatch = true;
     const speed = env.speed;
     const halfStep = Math.max(1, Math.round(speed / 2));
+    const rotor = inp.fire && env.rotorLevel > 0 &&
+      (p.state === 'fall' || (p.state === 'tumble' && p.tumbleCause === 'fall' && p.phase !== 'bounce'));
+    p.rotor = rotor;
+    if (!inp.fire) p.rotorLanding = false;
+    if (rotor) p.fireLatch = false;
+    if (rotor && p.state === 'tumble') {
+      startFall(p); p.rot = 0; p.phase = null;
+      ev.push('rescued');
+    }
     p.stepClock++;
     p.fallClock++;
     const step = p.stepClock >= speed;
     if (step) p.stepClock = 0;
-    const fallTick = p.fallClock >= halfStep;
+    const fallTick = p.fallClock >= halfStep + (rotor ? env.rotorLevel - 1 : 0);
     if (fallTick) p.fallClock = 0;
     // A tap shorter than a step still counts once: remember it until the next step.
     if (inp.tapX) p.tapX = inp.tapX;
@@ -188,7 +268,26 @@
       p.tapX = p.tapY = 0;
     }
 
+    // Rules 13: a jump or fall that brings the hands to a swinging rope's end grabs it.
+    if ((p.state === 'jump' || p.state === 'fall') && env.swings) {
+      const s = swingAt(env, p);
+      if (s) grabSwing(p, s, ev);
+    }
+
     switch (p.state) {
+      case 'swing': {
+        const s = p.swing;
+        p.x = s.ex; p.y = s.ey + PH;
+        if (Math.abs(s.vx) > 0.05) p.face = Math.sign(s.vx);
+        if (p.fireLatch) { // let go: leap off the way the rope is swinging
+          p.fireLatch = false;
+          const dir = Math.abs(s.vx) > 0.05 ? Math.sign(s.vx) : p.face;
+          p.leftSwing = s;
+          startJump(p, dir);
+          ev.push('jump');
+        }
+        break;
+      }
       case 'tumble': {
         if (!fallTick) break;
         const bottom = (env.bottom !== undefined ? env.bottom : env.H - 1) * env.TILE;
@@ -199,6 +298,7 @@
           p.x = clampX(env, p.x + dx);
           p.y = Math.min(bottom, p.y + BOUNCE_DY[p.phaseStep]);
           p.rot = (p.rot + 1) % 4;
+          if (catchDuringFall(p, inp, env, ev)) break;
           if (++p.phaseStep >= BOUNCE_DY.length) {
             if (p.finalBounce) { p.y = bottom; p.state = 'dead'; p.lieStep = 0; ev.push('dazed'); break; }
             if (p.y >= bottom) { startBounce(p, true); ev.push('bounce'); break; }
@@ -208,7 +308,9 @@
         }
         // Falling: spinning for a few half steps after a bounce, then a plummet.
         p.y = Math.min(bottom, p.y + FALL_Y);
+        if (catchDuringFall(p, inp, env, ev)) break;
         if (p.phase === 'spin') { p.rot = (p.rot + 1) % 4; if (++p.phaseStep >= SPIN_FALL) { p.phase = 'plunge'; ev.push('plunge'); } }
+        else if (p.airTumble && ++p.phaseStep % 2 === 0) p.rot = (p.rot + 1) % 4;
         if (p.y >= bottom) { startBounce(p, true); ev.push('bounce'); break; }
         // Any girder it falls onto knocks it into another bounce; it then falls on through.
         const r = p.y / env.TILE;
@@ -233,19 +335,22 @@
         break;
 
       case 'fall': {
+        if (rotor && step && dirX) {
+          p.x = wrapX(env, p.x + dirX * (2 + env.rotorLevel));
+          p.face = dirX;
+        }
         if (!fallTick) break;
         const y0 = p.y;
-        p.y += FALL_Y;
-        p.fallDist += FALL_Y;
+        const dy = rotor ? 1 : FALL_Y;
+        p.y += dy;
+        p.fallDist = rotor ? 0 : p.fallDist + dy;
+        if (catchDuringFall(p, inp, env, ev)) break;
         // falling past a moving ladder catches it
         const lift = liftAt(env, p.x, p.y);
         if (lift) { grabLift(p, lift, env, ev); break; }
         const land = landing(env, p.x, y0, p.y);
-        if (land >= 0) {
-          p.y = land;
-          if (p.fallDist > LETHAL_FALL) { kill(p, 'fall'); ev.push('died'); }
-          else { p.state = 'stand'; ev.push('land'); }
-        } else if (p.y > env.H * env.TILE + 24) {
+        const distance = env.rules >= 12 && land >= 0 ? p.fallDist - (p.y - land) : p.fallDist;
+        if (!resolveFall(p, env, ev, land, distance, rotor) && p.y > env.H * env.TILE + 24) {
           kill(p, 'fall'); ev.push('died');
         }
         break;
@@ -256,11 +361,19 @@
         const k = p.jumpStep;
         const arc = k < JUMP_DY.length;
         // After the arc it keeps sinking 2px a step in the leap pose, then free falls.
-        const dx = arc ? JUMP_DX[k] : 0, dy = arc ? JUMP_DY[k] : 2;
+        const boots = env.jumpBoots || 0;
+        const dx = arc ? JUMP_DX[k] + boots : 0;
+        const dy = arc ? JUMP_DY[k] * (1 + boots / 2) : 2;
         p.x = wrapX(env, p.x + dx * p.jumpDir);
         const y0 = p.y;
         p.y += dy;
         p.jumpStep++;
+        if (env.rules >= 12) {
+          // Measured from the top of the arc, but jump boots' extra height doesn't count.
+          p.jumpTop = Math.max(p.jumpFrom - JUMP_APEX, Math.min(p.jumpTop, p.y));
+          p.fallDist = Math.max(0, p.y - p.jumpTop);
+          if (dy > 0 && catchDuringFall(p, inp, env, ev)) break;
+        }
         // Feet just under a floor: climb up onto it.
         {
           // (straight up too: reach a floor's edge and the robot climbs onto it)
@@ -271,9 +384,9 @@
         {
           const lift = liftAt(env, p.x, p.y, dy > 0 ? null : p.leftLadder);
           if (lift) { grabLift(p, lift, env, ev); break; }
-          const l = ladderAt(env, p.x, p.y, !!(p.jumpDir && dx), dy > 0, p.leftLadder);
+          const l = ladderAt(env, p.x, p.y, !!(p.jumpDir && dx), dy > 0, p.leftLadder, boots ? Math.ceil((STEP_X + boots) / 2) : 0);
           if (l) {
-            p.state = 'climb'; p.ladder = l; p.fireLatch = false;
+            p.state = 'climb'; p.ladder = l; p.fireLatch = false; p.climbDown = false;
             p.x = l.x * env.TILE + env.TILE / 2;
             p.y = Math.min(p.y, l.bottom * env.TILE);
             ev.push(l.pole ? 'pole' : 'catch');
@@ -282,9 +395,12 @@
         }
         if (dy > 0) {
           const land = landing(env, p.x, y0, p.y);
-          if (land >= 0) { p.y = land; p.state = 'stand'; p.fireLatch = false; ev.push('land'); break; }
+          if (env.rules >= 12) {
+            const distance = land >= 0 ? Math.max(0, p.fallDist - (p.y - land)) : p.fallDist;
+            if (resolveFall(p, env, ev, land, distance)) break;
+          } else if (land >= 0) { p.y = land; p.state = 'stand'; p.fireLatch = false; ev.push('land'); break; }
         }
-        if (p.jumpStep >= JUMP_DY.length + JUMP_SINK) startFall(p);
+        if (p.jumpStep >= JUMP_DY.length + JUMP_SINK) startFall(p, env.rules >= 12 ? p.fallDist : 0);
         else if (p.jumpStep === JUMP_DY.length && supported(env, p.x, p.y)) { p.state = 'stand'; ev.push('land'); }
         break;
       }
@@ -338,7 +454,7 @@
         }
         if (dirY) {
           const ny = Math.max(top, Math.min(bot, p.y + dirY * CLIMB_Y));
-          if (ny !== p.y) { p.y = ny; p.climbPhase = (p.climbPhase + 1) % 4; ev.push('climb'); }
+          if (ny !== p.y) { p.y = ny; p.climbDown = dirY > 0; p.climbPhase = (p.climbPhase + 1) % 4; ev.push('climb'); }
         }
         break;
       }
@@ -352,14 +468,14 @@
 
       default: { // stand / walk
         if (!step) break;
-        const fire = inp.fire || p.fireLatch;
+        const fire = !p.rotorLanding && (inp.fire || p.fireLatch);
         p.fireLatch = false;
         if (fire) { startJump(p, dirX); ev.push('jump'); break; }
         if (dirY) {
           const l = ladderFor(env, p.x, p.y, dirY);
           if (l) {
             if (l.pole) ev.push('pole');
-            p.state = 'climb'; p.ladder = l; p.x = l.x * env.TILE + env.TILE / 2;
+            p.state = 'climb'; p.ladder = l; p.climbDown = dirY > 0; p.x = l.x * env.TILE + env.TILE / 2;
             p.y = Math.min(p.y, l.bottom * env.TILE) + dirY * CLIMB_Y; // reaching up to a chain snaps onto its end
             p.climbPhase = (p.climbPhase + 1) % 4; ev.push('climb');
             break;
@@ -411,6 +527,7 @@
 
   function walkStep(p, dir, env, ev) {
     p.face = dir;
+    if (p.damagedLegs && ++p.limpStep % 4 === 0) return;
     p.walkCycle = ((p.walkCycle || 0) + 1) % 4;
     p.x = wrapX(env, p.x + STEP_X * dir);
     p.walkPhase ^= 1;
@@ -429,8 +546,14 @@
   }
 
   // Which drawing to show: name, mirrored?, quarter-turns of rotation.
+  // Rules 12 lifts dock: they wait flush with the platform at each end of the shaft.
+  const LIFT_DOCK_STEPS = 24;
   function moveLift(lift, player, tileSize) {
-    if (lift.y + lift.dir * 2 < lift.minY || lift.y + lift.h + lift.dir * 2 > lift.maxY) lift.dir = -lift.dir;
+    if (lift.wait > 0) { lift.wait--; return; }
+    if (lift.y + lift.dir * 2 < lift.minY || lift.y + lift.h + lift.dir * 2 > lift.maxY) {
+      lift.dir = -lift.dir;
+      if (lift.docks) { lift.wait = LIFT_DOCK_STEPS - 1; return; }
+    }
     lift.y += lift.dir * 2;
     lift.top = lift.y / tileSize;
     lift.bottom = (lift.y + lift.h) / tileSize;
@@ -443,13 +566,15 @@
     switch (p.state) {
       case 'walk': return { name: WALK_CYCLE[(p.walkCycle || 0) % 4], flip: p.face < 0, rot: 0 };
       case 'ledge': return { name: p.walkPhase ? 'rope2' : 'rope1', flip: false, rot: 0 }; // same hand-over-hand climb as a chain
+      case 'swing': return { name: 'ladderB', flip: p.face < 0, rot: 0 };
       case 'climb':
         if (p.ladder && p.ladder.rope) return { name: p.climbPhase ? 'rope2' : 'rope1', flip: false, rot: 0 };
         if (p.ladder && p.ladder.pole) return { name: 'pole', flip: false, rot: 0 };
-        return { name: ['climbA', 'climbB', 'climbA', 'climbC'][p.climbPhase], flip: p.climbPhase === 2, rot: 0 };
+        if (p.climbDown) return { name: 'ladderB', flip: false, rot: 0 }; // down: both hands up, sliding
+        return { name: ['ladderA', 'ladderB', 'ladderA', 'ladderC'][p.climbPhase], flip: p.climbPhase === 2, rot: 0 };
       case 'jump': return { name: p.jumpDir ? 'leap' : 'arrive', flip: p.face < 0, rot: 0 }; // straight up: a jumping jack
       case 'fall': return { name: 'climbB', flip: false, rot: 0 };
-      case 'tumble': return { name: 'climbB', flip: false, rot: p.phase === 'plunge' ? 1 : p.rot };
+      case 'tumble': return { name: 'climbB', flip: false, rot: p.phase === 'plunge' && !p.airTumble ? 1 : p.rot };
       case 'crouch': return { name: 'lie1', flip: p.face < 0, rot: 0 };
       case 'dead': return { name: p.lieFrame ? 'lie1' : 'lie2', flip: p.face < 0, rot: 0, daze: p.lieStep };
       case 'arrive':
@@ -460,9 +585,28 @@
     }
   }
 
+  // Rules 12: how this fall or jump ends if nothing is grabbed, played forward on a
+  // copy of the robot. 'land' (fine), 'injured' (a hard landing) or 'tumble'.
+  function forecast(p, env) {
+    if (p.state !== 'fall' && p.state !== 'jump') return null;
+    const q = { ...p };
+    // swinging ropes move on during the forecast (copies, on the level's clock)
+    const swings = env.swings && env.swings.map((s) => ({ ...s }));
+    // (defined, not assigned: the game's env has a getter-only `swings`)
+    const world = swings ? Object.create(env, { swings: { value: swings } }) : env;
+    for (let i = 0; i < 600; i++) {
+      if (swings) for (const s of swings) moveSwing(s, env.swingClock + (i + 1) * (env.swingRate || 1));
+      const ev = update(q, {}, world);
+      if (ev.includes('injured')) return 'injured';
+      if (ev.includes('died') || q.state === 'tumble') return 'tumble';
+      if (q.state !== 'fall' && q.state !== 'jump') return 'land';
+    }
+    return 'tumble';
+  }
+
   // How tall the robot is right now: lying flat it's only two pixels high.
   const height = (p) => (p.state === 'crouch' ? 2 : PH);
-  const api = { height, FPS, STEP_X, CLIMB_Y, FALL_Y, JUMP_DX, JUMP_DY, LETHAL_FALL, LEDGE_BAND, LIE_FRAMES, ARRIVE_FRAMES, ASSEMBLY, ASSEMBLED, PW, PH, create, update, moveLift, pose, kill, alive, supported, ladderFor };
+  const api = { height, FPS, STEP_X, CLIMB_Y, FALL_Y, JUMP_DX, JUMP_DY, LETHAL_FALL, safeFall, LEDGE_BAND, LIE_FRAMES, ARRIVE_FRAMES, ASSEMBLY, ASSEMBLED, PW, PH, create, update, moveLift, pose, kill, alive, supported, ladderFor, forecast, moveSwing };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Player = api;
 })(typeof window !== 'undefined' ? window : globalThis);

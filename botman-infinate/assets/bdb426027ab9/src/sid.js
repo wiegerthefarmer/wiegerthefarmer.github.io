@@ -6,6 +6,7 @@
 
   function sidModule() {
     const CLOCK = 985248; // PAL C64 clock in Hz
+    const MUSIC_VOLUME = 0.6;
     const FRAME_HZ = 50;  // PAL vertical blank: the music driver ticks here
     const ATTACK_MS = [2, 8, 16, 24, 38, 56, 68, 80, 100, 250, 500, 800, 1000, 3000, 5000, 8000];
     const DECAY_MS = ATTACK_MS.map((v) => v * 3);
@@ -177,10 +178,20 @@
       toll: { ad: 0x0a, sr: 0x5a, table: [{ w: TRI }] },
       rock: { ad: 0x08, sr: 0x48, table: [{ w: TRI }] },
 
+      // The shop's easy-going tune: a soft plucked bass, chords strummed as quick
+      // seventh-chord arpeggios, and a mellow vibraphone-like lead.
+      softBass: { ad: 0x08, sr: 0x48, pw: 0x500, table: [{ w: PULSE, n: 12 }, { w: TRI }] },
+      comp7M: { ad: 0x02, sr: 0x46, gate: 5, pw: 0x600, pwSweep: 0x20, table: [{ w: PULSE }], arp: [0, 4, 7, 11] },
+      comp7m: { ad: 0x02, sr: 0x46, gate: 5, pw: 0x600, pwSweep: 0x20, table: [{ w: PULSE }], arp: [0, 3, 7, 10] },
+      comp7: { ad: 0x02, sr: 0x46, gate: 5, pw: 0x600, pwSweep: 0x20, table: [{ w: PULSE }], arp: [0, 4, 7, 10] },
+      vibes: { ad: 0x06, sr: 0x59, pw: 0x800, table: [{ w: PULSE, n: 12 }, { w: TRI }], vib: [12, 0.12, 7] },
+
       // sound effects
       jump: { ad: 0x09, sr: 0x00, table: [{ w: PULSE }], pw: 0x300, slide: 0.9, gate: 6 },
       step: { ad: 0x01, sr: 0x00, table: [{ w: NOISE, f: 0x9000 }], gate: 1 },
       climb: { ad: 0x02, sr: 0x00, table: [{ w: PULSE }, { w: TRI }], pw: 0x400, gate: 1 },
+      // down a ladder: a slide-whistle glide, retriggered each step at the pitch it had reached
+      ladderSlide: { ad: 0x00, sr: 0xf0, table: [{ w: TRI }] },
       land: { ad: 0x03, sr: 0x00, table: [{ w: NOISE, f: 0x1800 }, { w: PULSE, f: 0x0600 }], pw: 0x800, gate: 2 },
       bolt: {
         ad: 0x00, sr: 0xa9, gate: 9, pw: 0x800,
@@ -234,6 +245,7 @@
       jump: { inst: 'jump', note: note('c4'), len: 12, voice: 1 },
       step: { inst: 'step', note: 0, len: 2, voice: 0 },
       climb: { inst: 'climb', note: note('g4'), len: 3, voice: 0 },
+      ladderSlide: { inst: 'ladderSlide', note: 0, len: 4, voice: 0 },
       land: { inst: 'land', note: 0, len: 4, voice: 0 },
       bolt: { inst: 'bolt', note: note('c6'), len: 22, voice: 2 },
       warn: { inst: 'warn', note: note('a3'), len: 12, voice: 1 },
@@ -600,6 +612,46 @@
       };
     }
 
+    // The Bolt Store's tune: a relaxed bossa in C, sixteen bars round and round.
+    function shopSong() {
+      const CH = [ // root, chord colour: A section then B
+        ['c', '7M'], ['a', '7m'], ['d', '7m'], ['g', '7'], ['e', '7m'], ['a', '7'], ['d', '7m'], ['g', '7'],
+        ['f', '7M'], ['f', '7m'], ['e', '7m'], ['a', '7'], ['d', '7m'], ['g', '7'], ['c', '7M'], ['g', '7'],
+      ];
+      const fifth = (r) => PCS[(PCS.indexOf(r) + 7) % 12];
+      const low = (r) => r + (PCS.indexOf(r) >= 7 ? '2' : '3');
+      const lowFifth = (r) => { const f = fifth(r); return f + (PCS.indexOf(f) >= 7 ? '2' : '3'); };
+      // bossa bass: the root, then the fifth across the bar, a hat ticking between
+      const bass = CH.map(([r]) => `${low(r)}:softBass . . . H . ${lowFifth(r)}:softBass . ${lowFifth(r)}:softBass . . . H . ${low(r)}:softBass .`);
+      const comp = CH.map(([r, q]) => {
+        const c = r + (PCS.indexOf(r) >= 7 ? '3' : '4') + ':comp' + q;
+        return `${c} . . ${c} . . ${c} . . . ${c} . ${c} . . -`;
+      });
+      const melody = [
+        'e5:vibes . g5 . b5 . . a5 . . g5 . . . - .',
+        'c6 . . b5 . a5 . . e5 . . . - . . .',
+        'f5 . a5 . c6 . . b5 . . a5 . . . f5 .',
+        'g5 . . . . . - . b4 . d5 . f5 . a5 .',
+        'g5 . . e5 . . d5 . e5 . . . - . b4 .',
+        'c#5 . e5 . g5 . . a5 . . c#6 . . . - .',
+        'd6 . . c6 . . a5 . f5 . . . a5 . c6 .',
+        'b5 . . . a5 . g5 . f5 . . d5 . . - .',
+        'a5 . . c6 . . e6 . . . c6 . a5 . . .',
+        'g#5 . . c6 . . d#6 . . . c6 . g#5 . . .',
+        'g5 . . b5 . . d6 . . . b5 . g5 . e5 .',
+        'e5 . g5 . a5 . c#6 . . . e6 . . . - .',
+        'f6 . . e6 . . d6 . c6 . . a5 . . . .',
+        'b5 . . a5 . . g5 . f5 . . d5 . . - .',
+        'e5 . . . g5 . . . c6 . . . . . . .',
+        '. . . . - . . . g5 . a5 . b5 . d6 .',
+      ];
+      return {
+        speed: 6, loopRow: 0,
+        tracks: [parse(bass.join(' ')), parse(comp.join(' ')), parse(melody.join(' '))],
+        filter: { mask: 1, cutoff: 0x480, res: 4, mode: LP },
+      };
+    }
+
     const theme0 = makeTheme(0);
     const SONGS = {
       title: { ...theme0.intro, next: 'titleMain' },
@@ -607,6 +659,7 @@
       demo: demoSong(),
       death: deathSong(),
       bumblebee: bumblebeeSong(),
+      shop: shopSong(),
       start: {
         speed: 4,
         tracks: [
@@ -649,17 +702,30 @@
         this.music = [0, 1, 2].map(() => ({ inst: null, n: 0, frame: 0, gate: false, retrig: false, pw: 0x800, pwDir: 1 }));
         this.sfx = [null, null, null];
         this.song = null;
+        this.musicGain = 1;
+        this.finishTheme = false;
+        this.replayRate = 1;
         this.muted = false;
+        this.paused = false;
         this.frameCount = 0;
       }
 
       command(m) {
         if (m.cmd === 'song') this.playSong(m.name);
         else if (m.cmd === 'theme') this.playTheme(m.index);
+        else if (m.cmd === 'finishTheme') {
+          this.finishTheme = !!m.value;
+          if (!this.finishTheme) {
+            if (!this.song && this.musicGain === 0) this.playSong('main');
+            this.musicGain = 1;
+          }
+        }
         else if (m.cmd === 'stop') this.stopSong();
         else if (m.cmd === 'sfx') this.playSfx(m.name, m.note, m.opts);
         else if (m.cmd === 'silence') this.sfx = [null, null, null];
         else if (m.cmd === 'mute') this.muted = !!m.value;
+        else if (m.cmd === 'replayRate') this.replayRate = m.value;
+        else if (m.cmd === 'pause') this.paused = !!m.value;
       }
 
       playTheme(index) {
@@ -671,6 +737,7 @@
       playSong(name) {
         const s = (this.custom && this.custom[name]) || SONGS[name];
         if (!s) return;
+        this.musicGain = 1;
         this.song = { def: s, row: 0, tick: 0, filter: s.filter };
         for (const ch of this.music) { ch.inst = null; ch.gate = false; }
         const f = s.filter;
@@ -730,16 +797,21 @@
         ch.frame++;
       }
 
-      tick() {
-        this.frameCount++;
+      tickMusic() {
         const s = this.song;
         if (s) {
+          const tracks = s.def.tracks;
+          const len = tracks[0].length;
+          const { speed } = s.def;
+          const finishTheme = this.finishTheme && s.def === this.custom?.main;
+          if (finishTheme) {
+            const framesLeft = (len - s.row) * speed + (s.tick === 0 ? 0 : speed - s.tick);
+            this.musicGain = Math.min(1, framesLeft / (2 * FRAME_HZ));
+          }
           if (s.tick === 0) {
-            const tracks = s.def.tracks;
-            const len = tracks[0].length;
             if (s.row >= len) {
-              if (s.def.loopRow !== undefined) s.row = s.def.loopRow;
-              else if (s.def.next) { this.playSong(s.def.next); return this.tick(); }
+              if (s.def.loopRow !== undefined && !finishTheme) s.row = s.def.loopRow;
+              else if (s.def.next) { this.playSong(s.def.next); return this.tickMusic(); }
               else { this.stopSong(); }
             }
             if (this.song) {
@@ -756,8 +828,14 @@
             this.chip.cutoff = f.cutoff + (f.wobble ? Math.round(Math.sin(this.frameCount / 23) * f.wobble) : 0);
           }
         }
+        for (let i = 0; i < 3; i++) this.runChannel(i, this.music[i]);
+      }
+
+      tick() {
+        this.frameCount++;
+        const rate = this.song?.def === SONGS.death ? this.replayRate : 1;
+        for (let i = 0; i < rate; i++) this.tickMusic();
         for (let i = 0; i < 3; i++) {
-          this.runChannel(i, this.music[i]);
           const fx = this.sfx[i];
           if (fx) {
             this.runChannel(i, fx, this.fxChip);
@@ -770,10 +848,11 @@
       }
 
       render(out) {
+        if (this.paused) { out.fill(0); return; }
         for (let k = 0; k < out.length; k++) {
           if (this.countdown <= 0) { this.tick(); this.countdown += this.samplesPerFrame; }
           this.countdown--;
-          out[k] = Math.max(-1, Math.min(1, this.chip.clock() + this.fxChip.clock()));
+          out[k] = Math.max(-1, Math.min(1, this.chip.clock() * MUSIC_VOLUME * this.musicGain + this.fxChip.clock()));
         }
       }
     }
@@ -783,7 +862,7 @@
 
   // ---------------------------------------------------------------- browser glue
   class SidAudio {
-    constructor() { this.ctx = null; this.node = null; this.port = null; this.muted = false; this.pending = []; }
+    constructor() { this.ctx = null; this.node = null; this.port = null; this.muted = false; this.paused = false; this.pending = []; }
 
     // Must be called from inside a key, click or tap handler: browsers only allow
     // sound to start from a user gesture, and iPhones/iPads only on a finished tap.
@@ -813,6 +892,12 @@
 
     get running() { return !!(this.ctx && this.ctx.state === 'running' && this.port); }
 
+    get themeTime() {
+      if (!this.ctx) return null;
+      if (this.themeStartedAt === undefined) return 0;
+      return Math.max(0, this.ctx.currentTime - this.themeStartedAt);
+    }
+
     async connect() {
       try {
         if (!this.ctx.audioWorklet) throw new Error('no AudioWorklet');
@@ -839,7 +924,13 @@
       }
       this.node.connect(this.ctx.destination);
       if (this.muted) this.port.postMessage({ cmd: 'mute', value: true });
-      for (const m of this.pending) this.port.postMessage(m);
+      for (const m of this.pending) {
+        if (m.cmd === 'theme') this.themeStartedAt = this.ctx.currentTime;
+        this.port.postMessage(m);
+      }
+      if (this.paused) this.port.postMessage({ cmd: 'pause', value: true });
+      if (this.replayRate) this.port.postMessage({ cmd: 'replayRate', value: this.replayRate });
+      if (this.finishTheme) this.port.postMessage({ cmd: 'finishTheme', value: true });
       this.pending = [];
     }
 
@@ -849,10 +940,26 @@
       else if (m.cmd !== 'sfx' && m.cmd !== 'silence') { this.pending = this.pending.filter((p) => p.cmd === 'mute'); this.pending.push(m); }
     }
     song(name) { this.send({ cmd: 'song', name }); }
-    theme(index) { this.send({ cmd: 'theme', index }); }
+    theme(index) {
+      this.themeStartedAt = this.port ? this.ctx.currentTime : undefined;
+      this.send({ cmd: 'theme', index });
+    }
+    setThemeEnding(value) {
+      this.finishTheme = value;
+      if (this.port) this.port.postMessage({ cmd: 'finishTheme', value });
+    }
     stop() { this.send({ cmd: 'stop' }); }
     sfx(name, note, opts) { this.send({ cmd: 'sfx', name, note, opts }); }
     silence() { this.send({ cmd: 'silence' }); }
+    setReplayRate(value) {
+      if (value === this.replayRate) return;
+      this.replayRate = value;
+      if (this.port) this.port.postMessage({ cmd: 'replayRate', value });
+    }
+    setPaused(value) {
+      this.paused = value;
+      if (this.port) this.port.postMessage({ cmd: 'pause', value });
+    }
     toggleMute() { this.muted = !this.muted; this.send({ cmd: 'mute', value: this.muted }); }
   }
 

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Intergalactic Splits • Bowling</title>
+<meta name="description" content="Neon Lanes is now called Intergalactic Splits.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Intergalactic Splits">
+<meta property="og:title" content="Intergalactic Splits">
+<meta property="og:description" content="Ten frames of 3D bowling, right in the browser. Play solo, against bots, or with friends on their own phones.">
+<meta property="og:url" content="https://wiegerthefarmer.github.io/intergalactic-splits/">
+<meta property="og:image" content="https://wiegerthefarmer.github.io/intergalactic-splits/icons/preview.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#100c25">
+<link rel="canonical" href="https://wiegerthefarmer.github.io/intergalactic-splits/">
+<noscript><meta http-equiv="refresh" content="0;url=/intergalactic-splits/"></noscript>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-content:center;text-align:center;background:#100c25;color:#e9e5fb;font:18px/1.6 system-ui,sans-serif;padding:0 24px}
+b{color:#ffb443}a{color:#32e1d6;text-underline-offset:3px}
+</style>
+<body>
+<p><b>Neon Lanes</b> is now called <b>Intergalactic Splits</b>.<br><a href="/intergalactic-splits/">Open the game</a></p>
+<script>
+// The old address of Intergalactic Splits. It goes on to the new one and takes room codes
+// and invites along. Right after the move the new address may not answer yet, so then it
+// waits. Without a connection it goes on, because the new address opens from its own copy.
+const next='/intergalactic-splits/'+location.search+location.hash
+document.querySelector('a').href=next
+async function go(){
+ let there=true
+ try{there=(await fetch('/intergalactic-splits/version.txt?t='+Date.now(),{cache:'no-store'})).ok}catch{}
+ if(there)location.replace(next)
+ else setTimeout(go,4000)
+}
+go()
+</script>
+</html>
